@@ -10,6 +10,7 @@ import {once} from 'node:events';
 import {getBoard, getUsage, championDetails} from './sources.mjs';
 import {currentPick, shopBuild} from './league-client.mjs';
 import {windowsDownload, installerName} from './download.mjs';
+import {createUpdater, serveUpdate} from './updates.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dir = path.join(root, 'data');
@@ -47,7 +48,7 @@ async function sync(key) {
   return task;
 }
 
-const assets = {'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/style.css':['style.css','text/css']};
+const assets = {'/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/update.js':['update.js','text/javascript'], '/style.css':['style.css','text/css']};
 const images = new Map();
 async function cachedImage(source) {
   const url = new URL(source);
@@ -111,6 +112,7 @@ async function activeChampion(includeInventory=false) {
 }
 
 let overlayEnabled=true, overlayProcess=null, overlayError='', nextLaunch=0;
+let shuttingDown=false;
 let overlayCommand=Promise.resolve();
 const prefFile = path.join(dir,'overlay.json');
 try {overlayEnabled = JSON.parse(await readFile(prefFile,'utf8')).enabled !== false;} catch {}
@@ -118,7 +120,7 @@ function overlayState() {
   return {overlayEnabled,overlayRunning:Boolean(overlayProcess?.pid && !overlayProcess.killed),overlayError};
 }
 function launchOverlay(manual=false) {
-  if (!overlayEnabled || overlayProcess || (!manual && Date.now()<nextLaunch)) return;
+  if (shuttingDown || !overlayEnabled || overlayProcess || (!manual && Date.now()<nextLaunch)) return;
   nextLaunch=Date.now()+15000;
   const child = spawn(path.join(root,'overlay','MayhemOverlay.exe'),['--server-pid',String(process.pid)],{windowsHide:true,stdio:'ignore'});
   overlayProcess=child;
@@ -156,15 +158,57 @@ function setOverlay(enabled) {
   return command;
 }
 
+const updater=createUpdater({directory:dir,install:async file=>{
+  const args=['/VERYSILENT','/SP-','/SUPPRESSMSGBOXES','/NORESTART','/MAYHEMPARENT='+process.pid];
+  if(path.dirname(process.execPath).toLowerCase()===root.toLowerCase())args.push('/DIR='+root);
+  shuttingDown=true;
+  // Setup waits for this PID before replacing the bundled Node runtime.
+  let stoppedOverlay=false;
+  try{
+    await overlayCommand;
+    const child=overlayProcess;
+    if(child && child.exitCode===null && child.signalCode===null){
+      const closed=once(child,'close');
+      child.kill();
+      await closed;
+      stoppedOverlay=true;
+    }
+    const setup=spawn(file,args,{cwd:path.dirname(file),detached:true,stdio:'ignore',windowsHide:true});
+    await once(setup,'spawn');
+    setup.unref();
+  }catch(error){
+    shuttingDown=false;
+    if(stoppedOverlay)await launchOverlay(true);
+    throw error;
+  }
+  server.close();
+  process.exit(0);
+}});
+
 const server = http.createServer(async (req,res) => {
   function send(code,type,body,cache='no-store') {
-    res.writeHead(code,{'Content-Type':type,'Cache-Control':cache,'X-Content-Type-Options':'nosniff'});
+    res.writeHead(code,{'Content-Type':type,'Cache-Control':cache,'X-Content-Type-Options':'nosniff',
+      'X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'; script-src 'self'; base-uri 'none'"});
     res.end(body);
   }
   try {
     if (req.headers.host !== new URL(origin).host || req.headers['sec-fetch-site']==='cross-site') return send(403,'text/plain','Forbidden');
     const url = new URL(req.url,origin);
+    if(url.pathname==='/api/update' || url.pathname.startsWith('/api/update/')){
+      if(process.platform!=='win32')return send(404,'application/json','{}');
+      const notify=req.headers.accept==='application/x-ndjson' ? state=>{
+        if(res.destroyed || res.writableEnded)return;
+        if(!res.headersSent)res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+        const line=JSON.stringify(state)+'\n';
+        if(state.phase==='downloading' || state.phase==='verifying')res.write(line);
+        else res.end(line);
+      } : undefined;
+      const {code,body}=await serveUpdate(req,url,origin,updater,notify);
+      if(res.headersSent || res.destroyed)return;
+      return send(code,'application/json; charset=utf-8',JSON.stringify(body));
+    }
     if (req.method==='POST' && url.pathname==='/api/overlay' && req.headers.origin===origin) {
+      if(shuttingDown)return send(503,'text/plain','Installing update');
       const value=url.searchParams.get('enabled');
       if (!['0','1'].includes(value)) return send(400,'text/plain','Invalid setting');
       return send(200,'application/json; charset=utf-8',JSON.stringify(await setOverlay(value==='1')));
@@ -207,8 +251,9 @@ const server = http.createServer(async (req,res) => {
     }
     if (url.pathname === '/api/health') return send(200,'application/json','{"app":"mayhem-board"}');
     if (url.pathname === '/api/data') {
-      await Promise.all(Object.keys(load).map(sync));
-      return send(200,'application/json; charset=utf-8',JSON.stringify({...snapshots,failures}));
+      const refresh=Promise.all(Object.keys(load).map(sync));
+      if(!snapshots.board && !snapshots.usage)await refresh;
+      return send(200,'application/json; charset=utf-8',JSON.stringify({...snapshots,failures,refreshing:pending.size>0}));
     }
     if (url.pathname === '/image') {
       const source = url.searchParams.get('url');

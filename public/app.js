@@ -327,6 +327,7 @@ async function loadData(){
     const response=await fetch('/api/data');
     if(!response.ok)throw Error('service');
     const data=await response.json();
+    if(data.refreshing)setTimeout(loadData,4000);
     const previousBoard=state.data.board;
     if(data.board && previousBoard?.checked===data.board.checked && previousBoard?.patch===data.board.patch){
       data.board=previousBoard;

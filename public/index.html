@@ -251,4 +251,17 @@
   "점멸 2": "Flash_2_mayhem_augment.webp"
 }
 </script>
+<aside id="update-notice" class="update-notice" aria-labelledby="update-title" hidden>
+  <strong id="update-title"></strong>
+  <div class="update-status">
+    <p id="update-message" role="status"></p>
+    <span id="update-percent" aria-hidden="true" hidden></span>
+  </div>
+  <progress id="update-progress" max="100" value="0" aria-label="설치 파일 다운로드" hidden></progress>
+  <div class="update-actions">
+    <button type="button" id="update-install">지금 업데이트</button>
+    <button type="button" id="update-later">나중에</button>
+  </div>
+</aside>
+<script defer src="/update.js"></script>
 </body></html>

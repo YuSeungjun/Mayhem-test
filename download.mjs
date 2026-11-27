@@ -8,9 +8,9 @@ import {promisify} from 'node:util';
 const run = promisify(execFile);
 const root = path.dirname(fileURLToPath(import.meta.url));
 // Only distribute application files. Settings, League credentials and the user's caches stay on their PC.
-export const appFiles = ['아수라장 열기.cmd', 'server.mjs', 'sources.mjs', 'league-client.mjs', 'download.mjs',
+export const appFiles = ['아수라장 열기.cmd', 'server.mjs', 'sources.mjs', 'league-client.mjs', 'download.mjs','version.mjs','updates.mjs',
   'riotgames.pem', 'node-LICENSE.txt', 'overlay/MayhemOverlay.exe',
-  'public/index.html', 'public/app.js', 'public/style.css', 'public/shop-preview.png', 'installer/mayhem.ico'];
+  'public/index.html', 'public/app.js', 'public/update.js', 'public/style.css', 'public/shop-preview.png', 'installer/mayhem.ico'];
 export const installerName = 'Mayhem-Setup.exe';
 const files = [...appFiles, 'release/'+installerName];
 const folder = path.join(root, 'data', 'downloads');
