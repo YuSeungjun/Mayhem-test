@@ -24,9 +24,16 @@ async function connection() {
   }
 }
 
-function localJson(connection, resource) {
+function localJson(connection, resource, spells) {
   return new Promise((resolve,reject) => {
-    const request = https.get({hostname:'127.0.0.1',...connection,path:resource,ca,signal:AbortSignal.timeout(2200)}, res => {
+    const request = https.request({hostname:'127.0.0.1',...connection,path:resource,ca,signal:AbortSignal.timeout(2200),
+      method:spells?'PATCH':'GET', headers:spells?{'Content-Type':'application/json'}:undefined}, res => {
+      if (spells) {
+        res.resume();
+        if(res.statusCode>=200 && res.statusCode<300)resolve(true);
+        else reject(Error('Spell selection rejected'));
+        return;
+      }
       if (res.statusCode !== 200) {res.resume();resolve(null);return;}
       let raw = '';
       res.setEncoding('utf8');
@@ -35,7 +42,27 @@ function localJson(connection, resource) {
       res.on('end',()=>{try{resolve(JSON.parse(raw));}catch{resolve(null);}});
     });
     request.on('error',reject);
+    request.end(spells?JSON.stringify(spells):undefined);
   });
+}
+
+export async function detectSpellSelection(readClient) {
+  const flow=await readClient('/lol-gameflow/v1/session');
+  if(flow?.phase!=='ChampSelect' || !mayhem.has(flow.gameData?.queue?.id))return null;
+  const select=await readClient('/lol-champ-select/v1/session');
+  const self=select?.myTeam?.find(p=>p.cellId===select.localPlayerCellId);
+  const session=select?.gameId || flow.gameData.gameId;
+  if(select?.gameId && flow.gameData.gameId && String(select.gameId)!==String(flow.gameData.gameId))return null;
+  if(!session || String(session)==='0' || !Number.isInteger(select?.localPlayerCellId) || select.isSpectating ||
+      !Number.isInteger(self?.championId) || self.championId<=0 ||
+      ![self.spell1Id,self.spell2Id].every(id=>Number.isInteger(id) && id>0))return null;
+  return {session:String(session),id:self.championId,spells:[self.spell1Id,self.spell2Id],
+    apply:([spell1Id,spell2Id])=>readClient('/lol-champ-select/v1/session/my-selection',{spell1Id,spell2Id})};
+}
+
+export async function readSpellSelection() {
+  const conn=await connection();
+  return conn ? detectSpellSelection((resource,spells)=>localJson(conn,resource,spells)) : null;
 }
 
 export async function detectPick(readFlow, readLive) {

@@ -48,6 +48,50 @@ function item(row) {
   return {id:row.id, name:row.name, image:row.image_url};
 }
 
+function topBoots(html, lists) {
+  // Boots and ordinary items use the same table caption and record shape on OP.GG.
+  const table = html.match(/>\s*신발\s*<(?:(?!<\/section>)[\s\S])*?<table\b[^>]*>([\s\S]*?)<\/table>/i)?.[1];
+  if (!table) return [];
+  const ids = [...new Set([...table.matchAll(/\/item\/(\d+)\.png/g)].map(match => Number(match[1])))];
+  if (!ids.length) return [];
+  const rows = lists.find(list => list[0].metaItem?.id === ids[0] &&
+    ids.every(id => list.some(row => row.metaItem?.id === id)));
+  if (!rows) return [];
+  return rows.filter(row => ids.includes(row.metaItem?.id) && row.metaItem.name && row.metaItem.image_url && row.play > 0 &&
+      Number.isFinite(row.pick_rate) && row.pick_rate >= 0 && row.pick_rate <= 100)
+    .sort((a,b) => b.pick_rate - a.pick_rate || b.play - a.play)
+    .filter((row,index,sorted) => sorted.findIndex(other => other.metaItem.id === row.metaItem.id) === index)
+    .slice(0,2).map(row => ({...item(row.metaItem), rate:row.pick_rate}));
+}
+
+export async function championSpells(champion, patch) {
+  if (!/^[a-z0-9]+$/i.test(champion.key)) throw new Error('Unknown champion key');
+  const html = await get(OP + '/' + champion.key);
+  if (!html.includes(patch + ' 패치')) throw new Error('Patch mismatch');
+  const tables = [...html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi)]
+    .map(match => match[1]).filter(table => /<caption\b[^>]*>\s*SummonerSpells Table\s*<\/caption>/i.test(table));
+  if (!tables.length) throw new Error('Missing summoner spell table');
+  const pairs = [];
+  const seen = new Set();
+  for (const table of tables) {
+    for (const [row] of table.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi)) {
+      const images = [...row.matchAll(/<img\b[^>]*>/gi)];
+      if (!images.length) continue;
+      const pair = images.map(([tag]) => {
+        const name = tag.match(/\salt="([^"]+)"/i)?.[1]?.trim();
+        const url = new URL(tag.match(/\ssrc="([^"]+)"/i)?.[1]);
+        if (!name || url.origin !== 'https://opgg-static.akamaized.net' ||
+            !/^\/meta\/images\/lol\/[^/]+\/spell\/[\w-]+\.png$/i.test(url.pathname)) throw new Error('Invalid summoner spell');
+        return {name, image:url.origin + url.pathname};
+      });
+      const key = pair.map(spell=>spell.image).sort().join('|');
+      if (pair.length !== 2 || pair[0].image === pair[1].image) throw new Error('Incomplete spell pair');
+      if (!seen.has(key)) { pairs.push(pair); seen.add(key); }
+    }
+  }
+  return {id:champion.champion_id, pairs};
+}
+
 export async function championDetails(champion, patch) {
   if (!/^[a-z0-9]+$/i.test(champion.key)) throw new Error('Unknown champion key');
   const path = OP + '/' + champion.key;
@@ -74,7 +118,7 @@ export async function championDetails(champion, patch) {
   const augments = ranking.filter(row => row.tier === 'S');
   return {id: champion.champion_id, tier: champion.tier, name: champion.name, key: champion.key, rank: champion.rank, image: champion.image_url,
     art: 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash/' + encodeURIComponent(artKey) + '_0.jpg',
-    url: path, builds, items, augments, ranking};
+    url: path, builds, items, boots:topBoots(itemsPage, lists), augments, ranking};
 }
 
 export async function getBoard() {

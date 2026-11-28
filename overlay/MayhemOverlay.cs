@@ -27,6 +27,7 @@ public class CardData {
     public string champion {get;set;}
     public Augment[] rows {get;set;}
     public BuildItem[] items {get;set;}
+    public BuildItem[] boots {get;set;}
 }
 public class Hit {
     public Augment Augment;
@@ -43,9 +44,11 @@ public sealed class CardReader {
     readonly Dictionary<string,Augment> names;
     Size layoutSize;
     float center, step, titleY, titleHeight;
-    readonly Rectangle[] savedBounds = new Rectangle[3];
-    readonly byte[][] savedPixels = new byte[3][];
-    readonly Hit[] savedHits = new Hit[3];
+    int columns=3, nextGuess=3;
+    DateTime nextLayoutCheck;
+    readonly Rectangle[] savedBounds = new Rectangle[4];
+    readonly byte[][] savedPixels = new byte[4][];
+    readonly Hit[] savedHits = new Hit[4];
     public CardReader(OcrEngine engine, Augment[] ranks) {
         this.engine = engine;
         names = ranks.GroupBy(a=>Normalize(a.name)).Where(g=>g.Key.Length>0 && g.Count()==1)
@@ -85,7 +88,7 @@ public sealed class CardReader {
             return await engine.RecognizeAsync(bitmap);
         }
     }
-    async Task<List<Hit>> Scan(Bitmap frame) {
+    async Task<List<Hit>> Scan(Bitmap frame,bool isolatedTitle=false) {
         var result=await Recognize(engine,frame);
         var hits = new List<Hit>();
         var lines = new List<KeyValuePair<string,RectangleF>>();
@@ -93,23 +96,36 @@ public sealed class CardReader {
             string text = Normalize(string.Concat(run.Select(w=>w.Text)));
             var box=run.Select(Bounds).Aggregate(RectangleF.Union);
             lines.Add(new KeyValuePair<string,RectangleF>(text,box));
-            AddHit(text,box,hits);
+            AddHit(text,box,hits,isolatedTitle);
         }
         // Some longer card names wrap across two centered lines.
         foreach(var a in lines) foreach(var b in lines) {
             float gap=b.Value.Top-a.Value.Bottom;
             if (gap < -2 || gap > a.Value.Height*.9 || Math.Abs((a.Value.Left+a.Value.Right)-(b.Value.Left+b.Value.Right))>a.Value.Height*3) continue;
-            AddHit(a.Key+b.Key,RectangleF.Union(a.Value,b.Value),hits);
+            AddHit(a.Key+b.Key,RectangleF.Union(a.Value,b.Value),hits,isolatedTitle);
+        }
+        // Windows OCR returns deskewed word coordinates; compare titles in game coordinates.
+        double angle=result.TextAngle.GetValueOrDefault()*Math.PI/180;
+        if(angle!=0){
+            float cos=(float)Math.Cos(angle), sin=(float)Math.Sin(angle);
+            foreach(var hit in hits){
+                float x=hit.X-frame.Width*.5f, y=hit.Y-frame.Height*.5f;
+                var box=hit.Box;
+                box.X=frame.Width*.5f+x*cos-y*sin-box.Width*.5f;
+                box.Y=frame.Height*.5f+x*sin+y*cos-box.Height*.5f;
+                hit.Box=box;
+            }
         }
         return hits;
     }
-    void AddHit(string text,RectangleF bounds,List<Hit> hits) {
+    void AddHit(string text,RectangleF bounds,List<Hit> hits,bool isolatedTitle) {
         Augment augment;
         bool exact = names.TryGetValue(text,out augment);
         if(!exact) {
-            if(text.Length<5 || text.Length>18) return;
+            if(text.Length<(isolatedTitle?4:5) || text.Length>18) return;
             // Accept an OCR typo only when exactly one catalog name is possible.
             foreach(var entry in names) {
+                if(text.Length==4 && entry.Key.Length!=4)continue;
                 if(!OneEdit(text,entry.Key))continue;
                 if(augment!=null)return;
                 augment=entry.Value;
@@ -128,47 +144,62 @@ public sealed class CardReader {
         }
         return errors+(a.Length-i)+(b.Length-j)<=1;
     }
-    static List<Hit> Group(List<Hit> hits,Size size) {
-        List<Hit> best=new List<Hit>();
-        double bestScore=double.MaxValue;
-        foreach (var middle in hits.Where(h=>Math.Abs(h.X-size.Width*.5)<size.Width*.09)) {
-            var aligned = hits.Where(h=>Math.Abs(h.Y-middle.Y)<Math.Max(size.Height*.022,middle.Box.Height*.8)).ToArray();
-            foreach(var left in aligned.Where(h=>middle.X-h.X>size.Width*.09 && middle.X-h.X<size.Width*.42))
-            foreach(var right in aligned.Where(h=>h.X-middle.X>size.Width*.09 && h.X-middle.X<size.Width*.42)) {
-                if (left.Augment==middle.Augment || middle.Augment==right.Augment || left.Augment==right.Augment) continue;
-                if(!left.Exact && !middle.Exact && !right.Exact)continue;
-                double asymmetry=Math.Abs((middle.X-left.X)-(right.X-middle.X));
-                if(asymmetry>size.Width*.07) continue;
-                double score=asymmetry+Math.Abs(left.Y-middle.Y)+Math.Abs(right.Y-middle.Y)-middle.Box.Height*.3+
-                    (new[]{left,middle,right}.Count(h=>!h.Exact)*size.Width*.2);
-                if(score<bestScore){bestScore=score;best=new List<Hit>{left,middle,right};}
+    static float GuessSpacing(Size size,int count) {
+        return Math.Min(size.Width/(count+.3f),size.Height*.46f);
+    }
+    // Fit a centered row to OCR anchors. Four cards straddle the center, while three have a middle title.
+    static Hit[] FitRow(List<Hit> hits,Size size,int minColumns=3,int maxColumns=4) {
+        Hit[] best=null;
+        int bestCount=0;
+        double bestError=double.MaxValue;
+        foreach(var left in hits)foreach(var right in hits.Where(h=>h.X>left.X && h.Augment!=left.Augment)){
+            float tolerance=Math.Max(size.Height*.022f,Math.Max(left.Box.Height,right.Box.Height)*.85f);
+            if(Math.Abs(left.Y-right.Y)>tolerance)continue;
+            for(int count=minColumns;count<=maxColumns;count++)
+            for(int a=0;a<count-1;a++)for(int b=a+1;b<count;b++){
+                float spacing=(right.X-left.X)/(b-a);
+                if(spacing<Math.Min(size.Width*.09f,size.Height*.20f) || spacing>size.Width/(count-.65f))continue;
+                float start=left.X-a*spacing, mid=start+(count-1)*spacing*.5f;
+                if(start<0 || start+(count-1)*spacing>=size.Width || Math.Abs(mid-size.Width*.5f)>Math.Min(size.Width*.065f,spacing*.30f))continue;
+                var slots=new Hit[count];
+                var distances=Enumerable.Repeat(double.MaxValue,count).ToArray();
+                float y=(left.Y+right.Y)*.5f;
+                foreach(var h in hits){
+                    int slot=(int)Math.Round((h.X-start)/spacing);
+                    if(slot<0||slot>=count)continue;
+                    float dx=Math.Abs(h.X-(start+slot*spacing)), dy=Math.Abs(h.Y-y);
+                    if(dx>spacing*.18f || dy>tolerance)continue;
+                    double error=dx/spacing+dy/tolerance*.15+(h.Exact?0:.5);
+                    if(error<distances[slot]){slots[slot]=h;distances[slot]=error;}
+                }
+                var matched=slots.Where(h=>h!=null).ToArray();
+                if(matched.Length<Math.Max(2,bestCount) || matched.Count(h=>h.Exact)<(matched.Length==2?2:1)
+                    || matched.Select(h=>h.Augment).Distinct().Count()!=matched.Length)continue;
+                double fit=Math.Abs(mid-size.Width*.5f)/spacing+
+                    Math.Abs(spacing-GuessSpacing(size,count))/GuessSpacing(size,count)*.32+
+                    distances.Where(v=>v<double.MaxValue).Average();
+                if(matched.Length>bestCount || fit<bestError){best=slots;bestError=fit;bestCount=matched.Length;}
             }
         }
-        if(best.Count==3){for(int i=0;i<3;i++)best[i].Slot=i;return best;}
-        // Two independently identified columns are enough to recover the third one's position.
-        foreach(var a in hits.Where(h=>h.Exact)) foreach(var b in hits.Where(h=>h.Exact&&h.X>a.X)) {
-            if(a.Augment==b.Augment||Math.Abs(a.Y-b.Y)>Math.Max(size.Height*.018,a.Box.Height*.8))continue;
-            int sa=Column(a.X,size.Width), sb=Column(b.X,size.Width);
-            if(sa==sb)continue;
-            float spacing=(b.X-a.X)/(sb-sa), mid=a.X+(1-sa)*spacing;
-            if(spacing<size.Width*.09||spacing>size.Width*.42 || Math.Abs(mid-size.Width*.5)>size.Width*.065)continue;
-            double score=Math.Abs(mid-size.Width*.5)+Math.Abs(a.Y-b.Y);
-            if(score<bestScore){bestScore=score;best=new List<Hit>{a,b};}
-        }
-        foreach(var h in best)h.Slot=Column(h.X,size.Width);
         return best;
     }
-    static int Column(float x,int width){return x<width*.41?0:x>width*.59?2:1;}
-    async Task<Hit> ReadSlot(Bitmap frame,int slot,bool contrast=false,bool wide=false) {
-        float x=center+(slot-1)*step;
+    void ClearTitles() {
+        Array.Clear(savedHits,0,savedHits.Length);
+        Array.Clear(savedPixels,0,savedPixels.Length);
+    }
+    float SlotX(int slot){return center+(slot-(columns-1)*.5f)*step;}
+    Task<Hit> ReadSlot(Bitmap frame,int slot,bool contrast=false,bool wide=false,bool recovery=false) {
         float y=titleY;
         if(!wide && layoutSize==frame.Size && savedHits[slot]!=null && Math.Abs(savedHits[slot].Y-y)<frame.Height*.09)
             y=savedHits[slot].Y;
-        float vertical=wide?Math.Max(titleHeight*2.3f,frame.Height*.085f):titleHeight*1.35f;
+        return ReadAt(frame,slot,SlotX(slot),y,step,titleHeight,contrast,wide,recovery);
+    }
+    async Task<Hit> ReadAt(Bitmap frame,int slot,float x,float y,float spacing,float height,bool contrast=false,bool wide=false,bool recovery=false) {
+        float vertical=wide?Math.Max(height*2.3f,frame.Height*.085f):height*1.35f;
         var region=Rectangle.Intersect(new Rectangle(Point.Empty,frame.Size),Rectangle.Round(
-            new RectangleF(x-step*.49f,y-vertical,step*.98f,vertical*2)));
+            new RectangleF(x-spacing*.49f,y-vertical,spacing*.98f,vertical*2)));
         if(region.Width<5||region.Height<5)return null;
-        float zoom=Math.Max(.8f,Math.Min(3,(contrast?23:34)/titleHeight));
+        float zoom=recovery?1f:Math.Max(.8f,Math.Min(3,(contrast?23:34)/height));
         using(var sample=new Bitmap((int)(region.Width*zoom),(int)(region.Height*zoom),PixelFormat.Format32bppArgb)){
             using(var g=Graphics.FromImage(sample)){
                 g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
@@ -183,7 +214,7 @@ public sealed class CardReader {
                     }
                 } else g.DrawImage(frame,new Rectangle(Point.Empty,sample.Size),region,GraphicsUnit.Pixel);
             }
-            var hits=await Scan(sample);
+            var hits=await Scan(sample,recovery);
             var hit=hits.Where(h=>Math.Abs(h.X-sample.Width*.5)<sample.Width*.24)
                 .OrderBy(h=>!h.Exact).ThenBy(h=>Math.Abs(h.Y-sample.Height*.5)).FirstOrDefault();
             if(hit==null)return null;
@@ -191,6 +222,28 @@ public sealed class CardReader {
             hit.Box=new RectangleF(region.Left+box.Left/zoom,region.Top+box.Top/zoom,box.Width/zoom,box.Height/zoom);
             hit.Slot=slot;return hit;
         }
+    }
+    // The same two outside titles can bracket either one or two inner cards.
+    // Change the layout only if OCR confirms a third distinct title at the alternative position.
+    async Task<Hit[]> CheckOtherLayout(Bitmap frame,List<Hit> pair) {
+        int alternative=columns==3?4:3;
+        var slots=FitRow(pair,frame.Size,alternative,alternative);
+        if(slots==null)return null;
+        int a=Array.FindIndex(slots,h=>h!=null), b=Array.FindLastIndex(slots,h=>h!=null);
+        float spacing=(slots[b].X-slots[a].X)/(b-a), y=pair.Average(h=>h.Y);
+        float height=Math.Max(10,pair.Average(h=>h.Box.Height));
+        for(int i=0;i<slots.Length;i++)if(slots[i]==null){
+            float x=slots[a].X+(i-a)*spacing;
+            var hit=await ReadAt(frame,i,x,y,spacing,height) ?? await ReadAt(frame,i,x,y,spacing,height,recovery:true);
+            if(hit!=null && !pair.Any(h=>h.Augment==hit.Augment)){slots[i]=hit;return slots;}
+        }
+        return null;
+    }
+    List<Hit> UseRow(Hit[] slots){
+        ClearTitles();columns=slots.Length;
+        var found=new List<Hit>();
+        for(int i=0;i<columns;i++)if(slots[i]!=null){slots[i].Slot=i;found.Add(slots[i]);}
+        return found;
     }
     static byte[] TitlePixels(Bitmap frame, Rectangle region) {
         var pixels=new byte[region.Width*region.Height*4];
@@ -224,7 +277,7 @@ public sealed class CardReader {
     }
     async Task<List<Hit>> ScanSlots(Bitmap frame,bool reuse=false,bool wide=false) {
         var found=new List<Hit>();
-        for(int i=0;i<3;i++){
+        for(int i=0;i<columns;i++){
             bool unchanged=reuse && savedPixels[i]!=null && SameTitle(savedPixels[i],TitlePixels(frame,savedBounds[i]),savedBounds[i]);
             var hit=unchanged?savedHits[i]:await ReadSlot(frame,i,wide:wide);
             if(hit!=null)found.Add(hit);
@@ -257,31 +310,42 @@ public sealed class CardReader {
     }
     public async Task<List<Hit>> Read(Bitmap frame) {
         if(layoutSize!=frame.Size){
-            layoutSize=frame.Size;step=0;
-            Array.Clear(savedHits,0,savedHits.Length);
-            Array.Clear(savedPixels,0,savedPixels.Length);
+            layoutSize=frame.Size;step=0;nextGuess=3;
+            ClearTitles();
         }
         bool tracked=step>0;
         var found=tracked?await ScanSlots(frame,true):new List<Hit>();
-        if(found.Count<2)found=Group(await Scan(frame),frame.Size);
+        bool lostTitle=tracked && found.Count<savedHits.Count(h=>h!=null && h.Augment!=null);
+        bool checkLayout=found.Count<2 || (found.Count<columns && (lostTitle || DateTime.UtcNow>=nextLayoutCheck));
+        if(checkLayout){
+            var slots=FitRow(await Scan(frame),frame.Size);
+            nextLayoutCheck=DateTime.UtcNow.AddSeconds(1);
+            if(slots!=null && slots.Count(h=>h!=null)>=Math.Max(2,found.Count))found=UseRow(slots);
+        }
         if(found.Count<2 && !tracked) {
             // Re-enter an already open card screen, even during a reroll animation.
-            center=frame.Width*.5f;step=Math.Min(frame.Width*.30f,frame.Height*.46f);
+            columns=nextGuess;nextGuess=columns==3?4:3;
+            center=frame.Width*.5f;step=GuessSpacing(frame.Size,columns);
             titleY=frame.Height*.41f;titleHeight=Math.Max(12,frame.Height*.026f);
             found=await ScanSlots(frame,wide:true);
         }
-        if(found.Count<2){step=0;return found;}
+        if(found.Count<2){step=0;ClearTitles();return found;}
+        if(checkLayout && found.Count==2){
+            var other=await CheckOtherLayout(frame,found);
+            if(other!=null)found=UseRow(other);
+        }
         found=found.OrderBy(h=>h.Slot).ToList();
         var first=found.First();var last=found.Last();
         step=(last.X-first.X)/(last.Slot-first.Slot);
-        center=first.X+(1-first.Slot)*step;
-        titleY=found.Count==3?found.OrderBy(h=>h.Y).ElementAt(1).Y:found.Average(h=>h.Y);
+        center=first.X+((columns-1)*.5f-first.Slot)*step;
+        var orderedY=found.Select(h=>h.Y).OrderBy(y=>y).ToArray();
+        titleY=(orderedY[(orderedY.Length-1)/2]+orderedY[orderedY.Length/2])*.5f;
         titleHeight=Math.Max(10,found.Average(h=>h.Box.Height));
-        for(int i=0;i<3;i++)if(!found.Any(h=>h.Slot==i)){
-            var recovered=await ReadSlot(frame,i) ?? await ReadSlot(frame,i,true) ??
+        for(int i=0;i<columns;i++)if(!found.Any(h=>h.Slot==i)){
+            var recovered=await ReadSlot(frame,i) ?? await ReadSlot(frame,i,true) ?? await ReadSlot(frame,i,recovery:true) ??
                 await ReadSlot(frame,i,false,true) ?? await ReadSlot(frame,i,true,true);
             if(recovered!=null && !found.Any(h=>h.Augment==recovered.Augment))found.Add(recovered);
-            else found.Add(new Hit{Slot=i, Box=new RectangleF(center+(i-1)*step,titleY-titleHeight/2,0,titleHeight)});
+            else found.Add(new Hit{Slot=i, Box=new RectangleF(SlotX(i),titleY-titleHeight/2,0,titleHeight)});
         }
         foreach(var h in found) {
             int i=h.Slot;
@@ -291,7 +355,7 @@ public sealed class CardReader {
             if(h.Augment==null)continue;
             // Compare the full width where a replacement title can appear, including longer names.
             var area=Rectangle.Intersect(new Rectangle(Point.Empty,frame.Size),Rectangle.Ceiling(
-                new RectangleF(center+(i-1)*step-step*.46f,h.Box.Top-2,step*.92f,h.Box.Height+4)));
+                new RectangleF(SlotX(i)-step*.46f,h.Box.Top-2,step*.92f,h.Box.Height+4)));
             if(area.Width>0 && area.Height>0){savedBounds[i]=area;savedPixels[i]=TitlePixels(frame,area);}
         }
         return found.OrderBy(h=>h.Slot).ToList();
@@ -336,8 +400,8 @@ class PassiveOverlay : Form {
     }
 }
 sealed class BadgeOverlay : PassiveOverlay {
-    readonly Rectangle[] labels=new Rectangle[3];
-    readonly Augment[] cards=new Augment[3];
+    Rectangle[] labels=new Rectangle[0];
+    Augment[] cards=new Augment[0];
     string champion;
     int totalRanked;
     int unit;
@@ -393,11 +457,13 @@ sealed class BadgeOverlay : PassiveOverlay {
     int Gutter {get{return Math.Max(4,unit/2);}}
     public void Present(List<Hit> hits,string championName,int rankedCount,Rectangle clip,float scale,int gameHeight) {
         champion=championName;
+        if(labels.Length!=hits.Count){labels=new Rectangle[hits.Count];cards=new Augment[hits.Count];}
         SetMetrics(Math.Max(12,Math.Min(24,(int)Math.Round(gameHeight*.0155))),rankedCount);
-        var captions=new string[3];
+        var captions=new string[hits.Count];
         Rectangle all=Rectangle.Empty;
         float[] centers=hits.OrderBy(h=>h.Slot).Select(h=>clip.Left+h.X/scale).ToArray();
-        int maxWidth=Math.Max(1,(int)Math.Min(centers[1]-centers[0],centers[2]-centers[1])-2*Gutter);
+        float spacing=(centers[centers.Length-1]-centers[0])/(centers.Length-1);
+        int maxWidth=Math.Max(1,(int)centers.Skip(1).Select((x,i)=>x-centers[i]).Min()-2*Gutter);
         int textWidth=Math.Max(widestRank,Measure(champion+" 기준",contextFont).Width);
         int fullWidth=CrestWidth+Foot+2*Gutter+textWidth;
         compact=maxWidth<CrestWidth+Foot+2*Gutter+widestRank;
@@ -411,7 +477,7 @@ sealed class BadgeOverlay : PassiveOverlay {
             int width=Math.Min(maxWidth,ranked?fullWidth:Measure(captions[i],contextFont).Width+4*Gutter);
             int height=ranked?fullHeight:Measure(captions[i],contextFont).Height+2*Gutter+Foot;
             int x=(int)(clip.Left+hit.X/scale-width/2);
-            float top=hit.CardTop??(hit.Box.Top-(centers[2]-centers[0])*scale*.33f);
+            float top=hit.CardTop??(hit.Box.Top-spacing*scale*.66f);
             int y=(int)(clip.Top+top/scale)-height;
             // The screenshot crop starts below the game's top edge. The label may use that margin.
             int gameTop=clip.Top-gameHeight/10;
@@ -590,7 +656,7 @@ sealed class Worker : ApplicationContext {
                 }
                 session=data.session;
                 championName=data.champion;
-                shop.SetBuild(championName,data.items);
+                shop.SetBuild(championName,data.items,data.boots);
                 if(full){
                     string key=data.session+"|"+data.champion+"|"+string.Join(",",data.rows.Select(a=>a.name+a.tier+a.rank));
                     if(key!=signature){
@@ -614,8 +680,8 @@ sealed class Worker : ApplicationContext {
                 }
                 if(DateTime.UtcNow<shopGrace)return;
             }
-            Rectangle clip=new Rectangle(game.X+game.Width/14,game.Y+game.Height/10,game.Width-game.Width/14*2,game.Height*75/100);
-            float scale=Math.Min(1f,2600f/clip.Width);
+            Rectangle clip=new Rectangle(game.X,game.Y+game.Height/10,game.Width,game.Height*75/100);
+            float scale=Math.Min(1f,2600f/Math.Max(clip.Width,clip.Height));
             SizeBuffer(ref capture,game.Size);
             using(var g=Graphics.FromImage(capture)){
                 g.CopyFromScreen(game.Location,Point.Empty,game.Size);
@@ -636,7 +702,7 @@ sealed class Worker : ApplicationContext {
             var local=clip;local.Offset(-game.X,-game.Y);
             using(var g=Graphics.FromImage(small))g.DrawImage(capture,new Rectangle(Point.Empty,small.Size),local,GraphicsUnit.Pixel);
             var hits=await reader.Read(small);
-            if(hits.Count!=3 || Native.GetForegroundWindow()!=hwnd || Native.GameArea(hwnd)!=game){HideAll();return;}
+            if(hits.Count<3 || Native.GetForegroundWindow()!=hwnd || Native.GameArea(hwnd)!=game){HideAll();return;}
             overlay.Present(hits,championName,totalRanked,clip,scale,game.Height);
             cardsVisible=true;
         } catch { HideAll();nextData=DateTime.MinValue; }

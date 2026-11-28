@@ -144,6 +144,38 @@ function showDetails(c) {
   $('detail-body').scrollTop=0;
 }
 
+async function loadSpellPairs(host,id) {
+  if(host.dataset.state==='loading' || host.dataset.state==='ready')return;
+  host.dataset.state='loading';
+  host.textContent='주문 조합을 불러오는 중…';
+  let pairs, savedPatch;
+  try {
+    const response=await fetch('/api/champions/'+id+'/spells');
+    if(!response.ok)throw Error('spells');
+    ({pairs,savedPatch}=await response.json());
+  } catch {
+    if(!host.isConnected)return;
+    const saved=JSON.parse($('spell-snapshot')?.textContent || '{}');
+    if(saved.patch===state.data.board?.patch && saved.pairs?.[id]){
+      savedPatch=saved.patch;
+      pairs=saved.pairs[id].map(pair=>pair.map(name=>({name,image:saved.images[name]})));
+    }else{
+      host.dataset.state='error';
+      host.innerHTML='주문 조합을 불러오지 못했어요. <button type="button" class="retry">다시 시도</button>';
+      host.querySelector('button').onclick=()=>loadSpellPairs(host,id);
+      return;
+    }
+  }
+  if(!host.isConnected)return;
+  const [first,...others]=pairs;
+  host.innerHTML=first ? '<div class="spell-pair">'+first.map(spell=>
+    '<span class="loadout-spell">'+im(spell.image,'width="42" height="42"')+'<strong>'+escape(spell.name)+'</strong></span>'
+  ).join('<span class="spell-plus" aria-hidden="true">+</span>')+'</div>'+
+    others.map(pair=>'<p class="spell-alternative"><span>다른 조합</span> '+pair.map(s=>escape(s.name)).join(' + ')+'</p>').join('')+
+    (savedPatch?'<p class="spell-snapshot-note">'+escape(savedPatch)+' 패치 저장본</p>':'')
+    : '이 챔피언의 주문 조합은 아직 집계되지 않았어요.';
+  host.dataset.state='ready';
+}
 function renderChampionStats(host,c) {
   const prefix=host.id;
   const builds = c.builds.map(b=>'<div class="build-line"><div class="build-items">'+b.items.map(i=>'<span>'+im(i.image)+escape(i.name)+'</span>').join('<i aria-hidden="true">›</i>')+'</div><small>'+pct(b.rate)+'<br>'+b.games.toLocaleString('ko-KR')+'판</small></div>').join('');
@@ -155,11 +187,12 @@ function renderChampionStats(host,c) {
     if(grades.includes(saved))rarity=saved;
   } catch {}
   const tiers=['S','A','B','C','D','E'].filter(tier=>ranking.some(a=>a.tier===tier));
-  host.innerHTML='<div class="detail-nav" role="group" aria-label="챔피언 통계"><button aria-pressed="true" aria-controls="'+prefix+'-augs">증강 순위</button><button aria-pressed="false" aria-controls="'+prefix+'-items">아이템 빌드</button></div>'+
+  host.innerHTML='<div class="detail-nav" role="group" aria-label="챔피언 통계"><button aria-pressed="true" aria-controls="'+prefix+'-augs">증강 순위</button><button aria-pressed="false" aria-controls="'+prefix+'-build">캐릭터 빌드</button></div>'+
     '<section class="dialog-section" id="'+prefix+'-augs"><div class="rank-tools"><div class="filter-wrap"><span class="filter-label">희귀도</span>'+filterButtons(grades.map(g=>[g,g]),rarity,'rank-rarity','증강 희귀도')+'</div>'+
     '<select class="detail-tier" aria-label="증강 티어"><option value="">전체 티어</option>'+tiers.map(tier=>'<option value="'+tier+'">'+tier+'티어</option>').join('')+'</select></div><p class="rank-count sub" role="status"></p><div class="rank-table"></div>'+
     '<div class="dialog-footer">'+source(c.url+'/augments','OP.GG 증강 통계')+'</div></section>'+
-    '<div id="'+prefix+'-items" hidden><section class="dialog-section"><div class="line"><h3>3코어 빌드</h3><span class="sub">픽률순</span></div>'+builds+'</section>'+
+    '<div id="'+prefix+'-build" hidden><section class="dialog-section spell-section"><div class="line"><h3>소환사 주문</h3>'+source(c.url,'OP.GG 주문 조합')+'</div><div class="spell-loadout" role="status"></div></section>'+
+    '<section class="dialog-section"><div class="line"><h3>3코어 빌드</h3><span class="sub">픽률순</span></div>'+builds+'</section>'+
     '<section class="dialog-section"><h3>자주 쓰는 아이템</h3><table class="stats-table"><thead><tr><th>순위</th><th>아이템</th><th>픽률</th><th>판수</th></tr></thead><tbody>'+items+'</tbody></table><div class="dialog-footer">'+source(c.url+'/items','OP.GG 아이템 통계')+'</div></section></div>';
   const select=host.querySelector('.detail-tier');
   const buttons=host.querySelectorAll('[data-rank-rarity]');
@@ -186,6 +219,7 @@ function renderChampionStats(host,c) {
       tab.setAttribute('aria-pressed',String(tab===button));
       $(tab.getAttribute('aria-controls')).hidden=tab!==button;
     }
+    if(button===tabs[1])loadSpellPairs(host.querySelector('.spell-loadout'),c.id);
     host.scrollTop=0;
     if(host.id==='mine-stats' && host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'});
   };
@@ -248,7 +282,7 @@ function render() {
   $('status').innerHTML=state.data.failures?.[isMine?'board':tab]&&data?'<p class="notice">통계를 갱신하지 못했어요. 마지막으로 저장한 통계예요.</p>':'';
   view.hidden=isMine;
   $('my-champion').hidden=!isMine;
-  $('pick-open').hidden=!pick || isMine;
+  renderPickSummary();
   if(isMine){renderMine();return;}
   if(mineKey!==null){$('my-champion').replaceChildren();mineKey=null;}
   if(!data){view.innerHTML=state.data.failures?'<p class="notice">통계를 불러오지 못했어요. <button class="retry">다시 시도</button></p>':'<p class="loading">통계를 불러오는 중…</p>';return;}
@@ -343,8 +377,57 @@ async function loadData(){
   } finally {loading=false;lastCheck=Date.now();}
 }
 let pick=null, pickState='checking', mineKey=null, lastSession='', detectedId=0, detailVersion=0, polling=false, settingOverlay=false;
+const pickPhases={
+  checking:'클라이언트 확인 중…', idle:'선택창 대기 중', offline:'클라이언트 연결 대기 중',
+  other:'아수라장 대기 중', selecting:'챔피언 배정 중', selected:'선택 중',
+  loading:'게임 연결 중', playing:'게임 중', unlisted:'챔피언 데이터 확인 중', disconnected:'보드 서버 연결 대기 중'
+};
+const pickImage=$('pick-image');
+pickImage.onload=()=>{pickImage.hidden=!pickImage.naturalWidth;};
+pickImage.onerror=()=>{pickImage.hidden=true;};
+function renderPickSummary(){
+  const name=pick?.name || '';
+  const summary=$('pick-summary'), nameLabel=$('pick-name');
+  summary.toggleAttribute('data-picked',Boolean(pick));
+  summary.dataset.phase=pickState;
+  if(nameLabel.textContent!==name){
+    nameLabel.textContent=name;
+    nameLabel.hidden=!name;
+    $('pick-status-name').textContent=name ? name+' ' : '';
+    $('pick-initial').textContent=name[0] || '?';
+  }
+  const phase=pickPhases[pickState] || '연결 확인 중';
+  if($('pick-phase').textContent!==phase)$('pick-phase').textContent=phase;
+  $('pick-open').hidden=!pick || route()==='mine';
+
+  const board=state.data.board;
+  const image=pick && (board?.catalog?.find(c=>c.champion_id===pick.id)?.image_url ||
+    board?.champions?.find(c=>c.id===pick.id)?.image);
+  const src=image ? '/image?url='+encodeURIComponent(image) : null;
+  if(pickImage.getAttribute('src')!==src){
+    pickImage.hidden=true;
+    if(src)pickImage.src=src;
+    else pickImage.removeAttribute('src');
+  }
+}
 let requestedDetail=null;
 const autoPick=$('auto-pick'), overlayOn=$('overlay-on'), overlayOff=$('overlay-off'), overlayStatus=$('overlay-status');
+const settingsToggle=$('settings-toggle'), settingsPanel=$('pick-settings');
+function setSettingsOpen(open){
+  settingsToggle.setAttribute('aria-expanded',String(open));
+  settingsPanel.hidden=!open;
+}
+settingsToggle.onclick=event=>{
+  const open=settingsPanel.hidden;
+  setSettingsOpen(open);
+  if(open && event.detail===0)autoPick.focus();
+};
+settingsToggle.closest('.follow-strip').addEventListener('keydown',event=>{
+  if(event.key==='Escape' && !settingsPanel.hidden){
+    setSettingsOpen(false);
+    settingsToggle.focus();
+  }
+});
 let overlayState=null, overlayRevision=0;
 try {autoPick.checked=localStorage.getItem('mayhem-auto-pick')!=='off';} catch {}
 function openPick(){if(pick?.id && route()!=='mine')location.hash='mine';}
@@ -369,7 +452,7 @@ async function renderMine(force=false) {
   if(!force && mineKey===key)return;
   mineKey=key;
   if(!pick){
-    host.innerHTML='<div class="mine-wait">'+icon('unpicked')+'<div><h2>챔피언 선택 대기 중</h2><p>'+escape(waitingForPick[pickState]||'챔피언을 선택하면 증강 순위와 아이템 빌드가 여기에 떠요.')+'</p></div></div>';
+    host.innerHTML='<div class="mine-wait">'+icon('unpicked')+'<div><h2>챔피언 선택 대기 중</h2><p>'+escape(waitingForPick[pickState]||'챔피언을 선택하면 증강 순위와 캐릭터 빌드가 여기에 떠요.')+'</p></div></div>';
     return;
   }
   const selected=pick;
@@ -441,22 +524,77 @@ async function changeOverlay(enabled) {
 }
 overlayOn.onclick=()=>changeOverlay(true);
 overlayOff.onclick=()=>changeOverlay(false);
+const spellSettings=$('spell-settings'), autoSpells=$('auto-spells'), spellMessage=$('spell-setup-status');
+const flashChoices=[...spellSettings.querySelectorAll('[name="flash-slot"]')];
+let spellState=null,savingSpells=false,spellRevision=0,openingSpellSettings=true;
+function showSpellSettings(value,warning=''){
+  spellState=value;
+  spellSettings.disabled=savingSpells || !value;
+  autoSpells.checked=Boolean(value?.enabled);
+  for(const button of flashChoices)button.checked=button.value===value?.flashKey;
+  const labels={off:'꺼짐',waiting:'아수라장 픽 대기 중',looking:'추천 주문 확인 중…',
+    applied:value?.loadout+' 적용됨',manual:'직접 고른 주문 유지',unavailable:'추천 조합 대기 중',retry:'클라이언트 응답 대기 중'};
+  const message=warning || labels[value?.phase] || '로컬 앱을 다시 시작하면 설정할 수 있어요.';
+  if(spellMessage.textContent!==message)spellMessage.textContent=message;
+}
+async function saveSpellSettings(enabled,key,opening=false){
+  const focused=spellSettings.contains(document.activeElement)?document.activeElement:null;
+  let warning='';
+  ++spellRevision;savingSpells=true;spellSettings.disabled=true;
+  try{
+    const params=new URLSearchParams({enabled:enabled?'1':'0',flash:key});
+    if(opening)params.set('open','1');
+    const r=await fetch('/api/spell-setup?'+params,{
+      method:'POST',headers:{'X-Mayhem-Setting':'1'}});
+    if(!r.ok)throw Error('setting');
+    spellState=await r.json();
+  }catch{
+    warning='설정을 저장하지 못했어요. 다시 선택해 주세요.';
+  }finally{
+    ++spellRevision;savingSpells=false;showSpellSettings(spellState,warning);
+    if(focused && !settingsPanel.hidden && document.activeElement===document.body)focused.focus({preventScroll:true});
+  }
+}
+spellSettings.onchange=()=>{
+  if(!spellState || savingSpells)return;
+  void saveSpellSettings(autoSpells.checked,flashChoices.find(r=>r.checked).value);
+};
+function receiveSpellSettings(value){
+  if(value && openingSpellSettings){
+    openingSpellSettings=false;
+    if(!value.enabled){
+      spellState=value;
+      void saveSpellSettings(true,value.flashKey,true);
+      return;
+    }
+  }
+  showSpellSettings(value);
+}
+async function loadSpellSettings(){
+  const ticket=spellRevision;
+  try{
+    const response=await fetch('/api/spell-setup',{cache:'no-store'});
+    const value=response.ok?await response.json():null;
+    if(ticket===spellRevision && !savingSpells && !spellState)receiveSpellSettings(value);
+  }catch{
+    if(!spellState)showSpellSettings(null,'로컬 앱 연결 대기 중');
+  }
+}
 async function pollPick(){
   if(polling)return;
   polling=true;
   const revision=overlayRevision;
+  const spellTicket=spellRevision;
   try{
     const r=await fetch('/api/pick',{cache:'no-store'});
     if(!r.ok)throw Error('client');
     const result=await r.json();
+    if(!savingSpells && spellTicket===spellRevision)receiveSpellSettings(result.spellSetup || null);
     if(!settingOverlay && revision===overlayRevision){overlayState=result;showOverlayStatus();}
-    const label={idle:'선택창 대기 중',offline:'클라이언트 연결 대기 중',other:'아수라장 대기 중',selecting:'챔피언 배정 중',loading:'게임 연결 중',unlisted:'챔피언 데이터 확인 중'};
-    const status=result.id?result.name+' · '+(result.state==='playing'?'게임 중':'선택 중'):label[result.state]||'연결 확인 중';
-    $('pick-status').textContent=status;
     pickState=result.state;
     const sameGameLoading=result.state==='loading' && pick?.session && pick.session===result.session;
     pick=result.id?result:sameGameLoading?pick:null;
-    $('pick-open').hidden=!pick || route()==='mine';
+    renderPickSummary();
     if(result.id){
       const changed=result.id!==detectedId || (lastSession && result.session && result.session!==lastSession);
       detectedId=result.id;if(result.session)lastSession=result.session;
@@ -466,15 +604,16 @@ async function pollPick(){
     }
     if(route()==='mine')renderMine();
   }catch{
-    $('pick-status').textContent='보드 서버 연결 대기 중';
-    pick=null;pickState='disconnected';$('pick-open').hidden=true;
+    pick=null;pickState='disconnected';renderPickSummary();
     if(route()==='mine')renderMine();
     if(!settingOverlay && revision===overlayRevision){overlayState=null;showOverlayStatus();}
   }
   finally{polling=false;}
 }
 syncRoute();
+void changeOverlay(true);
 loadData();
+loadSpellSettings();
 pollPick();
 window.setInterval(pollPick,2300);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollPick();});

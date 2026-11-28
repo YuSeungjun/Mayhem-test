@@ -7,8 +7,9 @@ import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {getBoard, getUsage, championDetails} from './sources.mjs';
-import {currentPick, shopBuild} from './league-client.mjs';
+import {getBoard, getUsage, championDetails, championSpells} from './sources.mjs';
+import {currentPick, readSpellSelection, shopBuild} from './league-client.mjs';
+import {createSpellSetup} from './spell-setup.mjs';
 import {windowsDownload, installerName} from './download.mjs';
 import {createUpdater, serveUpdate} from './updates.mjs';
 
@@ -71,26 +72,31 @@ async function cachedImage(source) {
 }
 
 const detailsPending = new Map(), detailCache = new Map();
-async function details(board, entry) {
+async function details(board, entry, spellsOnly=false) {
   const id = entry.champion_id;
-  const featured = board.champions.find(c => c.id === id);
-  if (featured) return featured;
-  const key = board.patch + '/' + id;
+  const featured = !spellsOnly && board.champions.find(c => c.id === id);
+  if (Array.isArray(featured?.boots)) return featured;
+  const key = board.patch + '-' + id + (spellsOnly ? '-spells' : '');
   if (detailsPending.has(key)) return detailsPending.get(key);
   const task = (async () => {
-    const file = path.join(dir,'champions',board.patch + '-' + id + '.json');
+    const file = path.join(dir,'champions',key + '.json');
     let cached = detailCache.get(key);
     if (!cached) {
       try { cached = JSON.parse(await readFile(file,'utf8')); } catch {}
     }
-    if (!cached?.value?.ranking || cached.value.id !== id) cached=null;
-    if (!cached || Date.now()-cached.checked >= ttl) {
+    if (cached?.value?.id !== id || !Array.isArray(spellsOnly ? cached.value.pairs : cached.value.ranking)) cached=null;
+    if (!cached && featured) cached={checked:board.checked,value:featured};
+    const missingBoots = !spellsOnly && !Array.isArray(cached?.value?.boots);
+    if ((!cached || missingBoots || Date.now()-cached.checked >= ttl) && Date.now()>=(cached?.retryAfter ?? 0)) {
       try {
-        const value = await championDetails(entry, board.patch);
+        const value = spellsOnly ? await championSpells(entry, board.patch) : await championDetails(entry, board.patch);
         cached = {checked:Date.now(),value};
         await writeFile(file+'.tmp',JSON.stringify(cached));
         await rename(file+'.tmp',file);
-      } catch (err) { if (!cached) throw err; }
+      } catch (err) {
+        if (!cached) throw err;
+        cached.retryAfter=Date.now()+60000;
+      }
     }
     detailCache.set(key,cached);
     return cached.value;
@@ -110,6 +116,25 @@ async function activeChampion(includeInventory=false) {
     ...(includeInventory?{inventory:pick.inventory}:{})}
     : {state:'unlisted',session:pick.session};
 }
+
+let savedSpells;
+async function spellBuild(board,entry){
+  try{return await details(board,entry,true);}catch(error){
+    if(!savedSpells){
+      const html=await readFile(path.join(root,'public','index.html'),'utf8');
+      savedSpells=JSON.parse(html.match(/<script type="application\/json" id="spell-snapshot">([\s\S]*?)<\/script>/)?.[1] || '{}');
+    }
+    const pairs=savedSpells.pairs?.[entry.champion_id];
+    if(savedSpells.patch!==board.patch || !pairs)throw error;
+    return {id:entry.champion_id,savedPatch:board.patch,
+      pairs:pairs.map(pair=>pair.map(name=>({name,image:savedSpells.images[name]})))};
+  }
+}
+const spellSetup=await createSpellSetup({directory:dir,readSelection:readSpellSelection,recommend:async id=>{
+  await sync('board');
+  const board=snapshots.board, entry=board?.catalog?.find(c=>c.champion_id===id);
+  return entry ? (await spellBuild(board,entry)).pairs[0] : null;
+}});
 
 let overlayEnabled=true, overlayProcess=null, overlayError='', nextLaunch=0;
 let shuttingDown=false;
@@ -194,6 +219,17 @@ const server = http.createServer(async (req,res) => {
   try {
     if (req.headers.host !== new URL(origin).host || req.headers['sec-fetch-site']==='cross-site') return send(403,'text/plain','Forbidden');
     const url = new URL(req.url,origin);
+    if(url.pathname==='/api/spell-setup'){
+      if(req.method==='GET')return send(200,'application/json',JSON.stringify(spellSetup.status()));
+      if(req.method!=='POST' || req.headers.origin!==origin || req.headers['sec-fetch-site']!=='same-origin' ||
+          req.headers['x-mayhem-setting']!=='1')return send(403,'text/plain','Forbidden');
+      const enabled=url.searchParams.get('enabled'), key=url.searchParams.get('flash');
+      if(!['0','1'].includes(enabled) || !['D','F'].includes(key))return send(400,'text/plain','Invalid setting');
+      const opening=enabled==='1' && url.searchParams.get('open')==='1';
+      const result=await spellSetup.configure(enabled==='1',opening?undefined:key);
+      if(!shuttingDown)void spellSetup.tick();
+      return send(200,'application/json',JSON.stringify(result));
+    }
     if(url.pathname==='/api/update' || url.pathname.startsWith('/api/update/')){
       if(process.platform!=='win32')return send(404,'application/json','{}');
       const notify=req.headers.accept==='application/x-ndjson' ? state=>{
@@ -226,7 +262,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/pick') {
       const pick=await activeChampion();
       if (pick.state==='playing') launchOverlay();
-      return send(200,'application/json; charset=utf-8',JSON.stringify({...pick,...overlayState()}));
+      return send(200,'application/json; charset=utf-8',JSON.stringify({...pick,...overlayState(),spellSetup:spellSetup.status()}));
     }
     if (url.pathname === '/api/overlay/cards' || url.pathname === '/api/overlay/shop') {
       if (!overlayEnabled) return send(200,'application/json','{"active":false}');
@@ -234,20 +270,22 @@ const server = http.createServer(async (req,res) => {
       if (pick.state!=='playing') return send(200,'application/json','{"active":false}');
       const board=snapshots.board;
       const value=await details(board,board.catalog.find(row=>row.champion_id===pick.id));
-      const payload={active:true,session:pick.session,champion:value.name,items:shopBuild(value.builds[0]?.items ?? [],pick.inventory)};
+      const payload={active:true,session:pick.session,champion:value.name,
+        items:shopBuild(value.builds[0]?.items ?? [],pick.inventory),boots:shopBuild(value.boots ?? [],pick.inventory)};
       if (url.pathname.endsWith('/shop')) return send(200,'application/json; charset=utf-8',JSON.stringify(payload));
       const rows=value.ranking.map(({name,tier,rank})=>({name,tier,rank}));
       const known=new Set(rows.map(a=>a.name));
       for(const name of board.augmentNames || []) if(!known.has(name)) rows.push({name,tier:null,rank:0});
       return send(200,'application/json; charset=utf-8',JSON.stringify({...payload,rows}));
     }
-    const champId = url.pathname.match(/^\/api\/champions\/(\d+)$/);
+    const champId = url.pathname.match(/^\/api\/champions\/(\d+)(\/spells)?$/);
     if (champId) {
       await sync('board');
       const board=snapshots.board;
       const entry=board?.catalog?.find(row=>row.champion_id===Number(champId[1]));
       if (!entry) return send(404,'text/plain','Unknown champion');
-      return send(200,'application/json; charset=utf-8',JSON.stringify(await details(board,entry)));
+      const value=champId[2]?await spellBuild(board,entry):await details(board,entry);
+      return send(200,'application/json; charset=utf-8',JSON.stringify(value));
     }
     if (url.pathname === '/api/health') return send(200,'application/json','{"app":"mayhem-board"}');
     if (url.pathname === '/api/data') {
@@ -285,4 +323,7 @@ server.on('error', async error => {
   console.error(error.message);
   process.exitCode = 1;
 });
-server.listen(port,'127.0.0.1',openBrowser);
+server.listen(port,'127.0.0.1',()=>{
+  setInterval(()=>{if(!shuttingDown)void spellSetup.tick();},1800).unref();
+  openBrowser();
+});
