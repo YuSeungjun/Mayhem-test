@@ -78,6 +78,40 @@ test('a fresh install applies the recommended pair with Flash on F',async t=>{
   assert.deepEqual(game.writes,[[32,4]]);
 });
 
+test('follows Mayhem picks and trades when gameflow and champ select assign different game IDs',async t=>{
+  const {options}=await fixture(t);
+  const clarity={name:'총명',image:'/spell/SummonerMana.png'};
+  const flow={phase:'ChampSelect',gameData:{gameId:1701,queue:{id:2400}}};
+  const self={cellId:6,championId:0,spell1Id:13,spell2Id:4};
+  const lobby={gameId:2902,queueId:2400,localPlayerCellId:6,myTeam:[self]};
+  const writes=[];
+  const read=async(resource,spells)=>{
+    if(resource==='/lol-gameflow/v1/session')return flow;
+    if(resource==='/lol-champ-select/v1/session')return lobby;
+    assert.equal(resource,'/lol-champ-select/v1/session/my-selection');
+    writes.push([self.championId,spells.spell1Id,spells.spell2Id]);
+    Object.assign(self,spells);
+  };
+  const app=await createSpellSetup({...options,readSelection:()=>detectSpellSelection(read),
+    recommend:async id=>id===37?[flash,clarity]:[flash,mark]});
+  await app.tick();
+  assert.equal(app.status().phase,'waiting');
+  self.championId=37;
+  await app.tick();
+  assert.equal(app.status().loadout,'D 총명 · F 점멸');
+  assert.deepEqual(writes,[]);
+  self.championId=777;
+  await app.tick();
+  await app.tick();
+  self.championId=37;
+  await app.tick();
+  assert.deepEqual(writes,[[777,32,4],[37,13,4]]);
+  // A select response for a different queue must never receive a write, even with matching game IDs.
+  lobby.gameId=flow.gameData.gameId;
+  lobby.queueId=420;
+  assert.equal(await detectSpellSelection(read),null);
+});
+
 test('opening the board enables saved preferences and preserves the Flash key and manual edits',async t=>{
   const {options,game,setup}=await fixture(t);
   await setup.configure(false,'D');

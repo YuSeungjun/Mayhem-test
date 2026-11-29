@@ -51,8 +51,13 @@ export async function detectSpellSelection(readClient) {
   if(flow?.phase!=='ChampSelect' || !mayhem.has(flow.gameData?.queue?.id))return null;
   const select=await readClient('/lol-champ-select/v1/session');
   const self=select?.myTeam?.find(p=>p.cellId===select.localPlayerCellId);
-  const session=select?.gameId || flow.gameData.gameId;
-  if(select?.gameId && flow.gameData.gameId && String(select.gameId)!==String(flow.gameData.gameId))return null;
+  const flowId=flow.gameData.gameId;
+  const session=select?.gameId || flowId;
+  // Mayhem can use separate game IDs for gameflow and champion select.
+  // Identify the lobby by its own game ID when both APIs report the same queue.
+  if(select?.queueId>0){
+    if(select.queueId!==flow.gameData.queue.id)return null;
+  }else if(select?.gameId && flowId && String(select.gameId)!==String(flowId))return null;
   if(!session || String(session)==='0' || !Number.isInteger(select?.localPlayerCellId) || select.isSpectating ||
       !Number.isInteger(self?.championId) || self.championId<=0 ||
       ![self.spell1Id,self.spell2Id].every(id=>Number.isInteger(id) && id>0))return null;
