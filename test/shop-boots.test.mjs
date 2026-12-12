@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {championDetails} from '../sources.mjs';
-import {shopBuild} from '../league-client.mjs';
+import {shopBuild, shopPanel} from '../league-client.mjs';
 
 const champion={champion_id:412,key:'thresh',name:'쓰레쉬',image_url:'https://example.org/Thresh.png'};
 const item=(id,name)=>({id,name,image_url:'https://example.org/item/'+id+'.png'});
@@ -38,4 +38,22 @@ test('uses champion-specific boot pick rates, keeps single or missing results, a
     assert.deepEqual(result.boots,[]);
     assert.equal(result.builds[0].items.length,3);
   }
+});
+
+test('the shop panel ranks other items without repeating the core build or boots and marks what is owned',()=>{
+  const row=(id,name,rate)=>({id,name,image:'https://example.org/item/'+id+'.png',rate});
+  const value={
+    builds:[{items:[row(3084,'강철심장'),row(2502,'끝없는 절망'),row(3075,'가시 갑옷')],rate:12.5,games:40},{items:[row(1,'다른 빌드')],rate:9,games:20}],
+    boots:[row(3111,'헤르메스의 발걸음',65)],
+    items:[row(3084,'강철심장',80),row(3111,'헤르메스의 발걸음',65),...[3001,3002,3005,3006,3007,3008,3009].map((id,i)=>row(id,'아이템 '+id,40-i))],
+    starter:{items:[{...row(1054,'도란의 방패'),count:1},{...row(2003,'체력 물약'),count:2}],rate:30,games:9}
+  };
+  const panel=shopPanel(value,[{id:3002,count:1},{id:2003,count:1}]);
+  assert.deepEqual(panel.others.map(i=>i.id),[3001,3002,3005,3006,3007,3008]);
+  assert.deepEqual(panel.others.map(i=>i.owned),[false,true,false,false,false,false]);
+  assert.deepEqual(panel.starter.map(i=>[i.name,i.count,i.owned]),[['도란의 방패',1,false],['체력 물약',2,true]]);
+  assert.deepEqual([panel.items.length,panel.coreRate,panel.starterRate],[3,12.5,30]);
+  // Right after a patch any of the lists can be missing, and the inventory can still be unknown.
+  assert.deepEqual(shopPanel({builds:[]},null),{items:[],coreRate:null,boots:[],others:[],starter:[],starterRate:null});
+  assert.equal(shopPanel(value,null).others[0].owned,null);
 });

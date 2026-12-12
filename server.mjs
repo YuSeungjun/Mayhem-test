@@ -7,8 +7,9 @@ import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {getBoard, getUsage, championDetails, championSpells} from './sources.mjs';
-import {currentPick, readSpellSelection, shopBuild} from './league-client.mjs';
+import {getBoard, getUsage, championDetails, championSpells, augmentPage} from './sources.mjs';
+import {addsDetail} from './effects.mjs';
+import {currentPick, readSpellSelection, shopPanel} from './league-client.mjs';
 import {createSpellSetup} from './spell-setup.mjs';
 import {windowsDownload, installerName} from './download.mjs';
 import {createUpdater, serveUpdate} from './updates.mjs';
@@ -28,7 +29,9 @@ for (const key of Object.keys(load)) {
 }
 
 async function sync(key) {
-  const compatible = key !== 'board' || (snapshots.board?.catalog && snapshots.board?.augmentNames);
+  // Snapshots saved by earlier versions lack the augment effects and page names.
+  const compatible = key === 'board' ? snapshots.board?.catalog && snapshots.board?.augmentNames && snapshots.board?.effects :
+    snapshots.usage?.augments?.some(row => row.slug);
   if ((compatible && snapshots[key] && Date.now() - snapshots[key].checked < ttl) || Date.now() < (retryAfter[key] || 0)) return;
   if (pending.has(key)) return pending.get(key);
   const task = (async () => {
@@ -38,6 +41,7 @@ async function sync(key) {
       await writeFile(file + '.tmp',JSON.stringify(data));
       await rename(file + '.tmp',file);
       snapshots[key] = data;
+      augmentPages.clear();
       delete failures[key];
     } catch (error) {
       console.error(key, error.message);
@@ -72,10 +76,12 @@ async function cachedImage(source) {
 }
 
 const detailsPending = new Map(), detailCache = new Map();
+// Details saved by earlier versions lack the newer fields.
+const complete = value => Array.isArray(value?.boots) && value.skills !== undefined;
 async function details(board, entry, spellsOnly=false) {
   const id = entry.champion_id;
   const featured = !spellsOnly && board.champions.find(c => c.id === id);
-  if (Array.isArray(featured?.boots)) return featured;
+  if (complete(featured)) return featured;
   const key = board.patch + '-' + id + (spellsOnly ? '-spells' : '');
   if (detailsPending.has(key)) return detailsPending.get(key);
   const task = (async () => {
@@ -86,11 +92,12 @@ async function details(board, entry, spellsOnly=false) {
     }
     if (cached?.value?.id !== id || !Array.isArray(spellsOnly ? cached.value.pairs : cached.value.ranking)) cached=null;
     if (!cached && featured) cached={checked:board.checked,value:featured};
-    const missingBoots = !spellsOnly && !Array.isArray(cached?.value?.boots);
-    if ((!cached || missingBoots || Date.now()-cached.checked >= ttl) && Date.now()>=(cached?.retryAfter ?? 0)) {
+    const partial = !spellsOnly && !complete(cached?.value);
+    if ((!cached || partial || Date.now()-cached.checked >= ttl) && Date.now()>=(cached?.retryAfter ?? 0)) {
       try {
         const value = spellsOnly ? await championSpells(entry, board.patch) : await championDetails(entry, board.patch);
         cached = {checked:Date.now(),value};
+        if (!spellsOnly && !complete(value)) cached.retryAfter=Date.now()+60000;
         await writeFile(file+'.tmp',JSON.stringify(cached));
         await rename(file+'.tmp',file);
       } catch (err) {
@@ -103,6 +110,19 @@ async function details(board, entry, spellsOnly=false) {
   })().finally(()=>detailsPending.delete(key));
   detailsPending.set(key,task);
   return task;
+}
+
+// Numbers that OP.GG leaves out of an augment's effect, when arammayhem.com has them.
+const augmentPages = new Map();
+async function augmentDetail(name) {
+  const slug = snapshots.usage?.augments?.find(row => row.name.replace(/^퀘스트: /,'') === name)?.slug;
+  if (!slug) return {};
+  if (!augmentPages.has(slug)) {
+    augmentPages.set(slug,augmentPage(slug));
+    augmentPages.get(slug).catch(() => augmentPages.delete(slug));
+  }
+  const page = await augmentPages.get(slug);
+  return addsDetail(snapshots.board?.effects?.[name],page) ? {text:page.text,url:page.url} : {};
 }
 
 async function activeChampion(includeInventory=false) {
@@ -270,8 +290,7 @@ const server = http.createServer(async (req,res) => {
       if (pick.state!=='playing') return send(200,'application/json','{"active":false}');
       const board=snapshots.board;
       const value=await details(board,board.catalog.find(row=>row.champion_id===pick.id));
-      const payload={active:true,session:pick.session,champion:value.name,
-        items:shopBuild(value.builds[0]?.items ?? [],pick.inventory),boots:shopBuild(value.boots ?? [],pick.inventory)};
+      const payload={active:true,session:pick.session,champion:value.name,...shopPanel(value,pick.inventory)};
       if (url.pathname.endsWith('/shop')) return send(200,'application/json; charset=utf-8',JSON.stringify(payload));
       const rows=value.ranking.map(({name,tier,rank})=>({name,tier,rank}));
       const known=new Set(rows.map(a=>a.name));
@@ -287,6 +306,7 @@ const server = http.createServer(async (req,res) => {
       const value=champId[2]?await spellBuild(board,entry):await details(board,entry);
       return send(200,'application/json; charset=utf-8',JSON.stringify(value));
     }
+    if (url.pathname === '/api/augment') return send(200,'application/json; charset=utf-8',JSON.stringify(await augmentDetail(url.searchParams.get('name'))));
     if (url.pathname === '/api/health') return send(200,'application/json','{"app":"mayhem-board"}');
     if (url.pathname === '/api/data') {
       const refresh=Promise.all(Object.keys(load).map(sync));

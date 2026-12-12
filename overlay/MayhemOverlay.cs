@@ -28,6 +28,10 @@ public class CardData {
     public Augment[] rows {get;set;}
     public BuildItem[] items {get;set;}
     public BuildItem[] boots {get;set;}
+    public BuildItem[] others {get;set;}
+    public BuildItem[] starter {get;set;}
+    public double? coreRate {get;set;}
+    public double? starterRate {get;set;}
 }
 public class Hit {
     public Augment Augment;
@@ -656,7 +660,7 @@ sealed class Worker : ApplicationContext {
                 }
                 session=data.session;
                 championName=data.champion;
-                shop.SetBuild(championName,data.items,data.boots);
+                shop.SetBuild(data);
                 if(full){
                     string key=data.session+"|"+data.champion+"|"+string.Join(",",data.rows.Select(a=>a.name+a.tier+a.rank));
                     if(key!=signature){

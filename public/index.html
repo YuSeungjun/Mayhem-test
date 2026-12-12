@@ -5,8 +5,11 @@
 <nav aria-label="주 메뉴"><a id="nav-board" href="#board">티어표</a><a id="nav-usage" href="#usage">픽률 통계</a><a id="nav-mine" href="#mine">내 챔피언</a></nav>
 <a class="out" href="https://op.gg/ko/lol/modes/aram-mayhem" target="_blank" rel="noopener">OP.GG <span aria-hidden="true">↗</span></a>
 </div></header>
-<main class="wrap"><section class="intro"><h1 id="title">아수라장 티어표</h1><div class="meta" id="meta"></div></section>
-<section class="follow-strip" aria-label="게임 연동">
+<main class="wrap"><section class="intro"><div class="intro-lead">
+  <a id="back" class="back" href="#usage" hidden><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m10 4-4 4 4 4"/></svg><span id="back-name">픽률 통계</span></a>
+  <div class="title-row"><img id="title-portrait" width="64" height="64" alt="" hidden><h1 id="title" tabindex="-1">아수라장 티어표</h1></div>
+</div><div class="meta" id="meta"></div></section>
+<section class="follow-strip" id="follow-strip" aria-label="게임 연동">
   <div class="follow-info" id="pick-summary">
     <span class="pick-portrait" aria-hidden="true">
       <span id="pick-initial">?</span><img id="pick-image" width="76" height="76" alt="" hidden>
@@ -55,8 +58,9 @@
 </section>
 <div id="status" role="status"></div><div id="view"><p class="loading">티어 정보를 불러오는 중…</p></div>
 <section id="my-champion" aria-labelledby="title" hidden></section>
+<section id="champion-page" aria-labelledby="title" hidden></section>
+<div id="augment-tip" popover role="dialog" aria-labelledby="augment-tip-name" tabindex="-1"></div>
 <footer><span>티어·빌드 <a href="https://op.gg/ko/lol/modes/aram-mayhem" target="_blank" rel="noopener">OP.GG ↗</a></span><span>픽률 데이터 <a href="https://arammayhem.com/data/" target="_blank" rel="noopener">arammayhem.com ↗</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span></footer></main>
-<dialog id="detail" aria-labelledby="detail-title"><div class="dialog-head"><img class="detail-art" id="detail-art" alt="" hidden><div><div class="context" id="detail-context">챔피언 상세</div><h2 id="detail-title"></h2></div><button type="button" class="close" aria-label="닫기">×</button></div><div id="detail-body"></div></dialog>
 <script type="application/json" id="spell-snapshot">{
   "patch": "16.23",
   "images": {

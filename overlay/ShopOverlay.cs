@@ -15,6 +15,7 @@ public class BuildItem {
     public string image {get;set;}
     public bool? owned {get;set;}
     public double? rate {get;set;}
+    public int count {get;set;}
 }
 
 sealed class ShopReader : IDisposable {
@@ -199,40 +200,66 @@ sealed class ShopReader : IDisposable {
     }
 }
 
+// Lists the champion's items beside the shop in one column, or in a strip above or below when the sides are too narrow.
 sealed class ShopOverlay : PassiveOverlay {
-    const int CoreCount=3;
+    const int CoreCount=3,OtherLimit=5;
+    // Core build, boots, other items and starting items, in that order. Icons share the indexes.
     BuildItem[] items=new BuildItem[0];
     Bitmap[] icons=new Bitmap[0];
-    string champion="",key="";
+    int boots,others,starters;
+    double? coreRate,starterRate;
+    string champion="",key="",state="";
     DateTime retryIcons;
-    bool loadingIcons, horizontal;
-    int revision,unit,nextItem=-1;
+    bool loadingIcons;
+    bool strip;
+    int revision,unit,shownOthers,nextItem=-1;
     Rectangle lastShop,lastGame;
-    Font titleFont,itemFont;
-    static readonly Color Paper=Color.FromArgb(17,33,43),Light=Color.FromArgb(240,241,228),Gold=Color.FromArgb(238,205,133);
-    static readonly Color Mint=Color.FromArgb(126,216,184),Muted=Color.FromArgb(169,188,191),NextBackground=Color.FromArgb(51,49,34);
+    Font nameFont,titleFont,itemFont,markFont;
+    static readonly Color Paper=Color.FromArgb(17,33,43),Depth=Color.FromArgb(9,20,28),Light=Color.FromArgb(240,241,228),Gold=Color.FromArgb(238,205,133);
+    static readonly Color Bronze=Color.FromArgb(200,170,110),Frame=Color.FromArgb(104,90,60),Path=Color.FromArgb(74,92,99);
+    static readonly Color Mint=Color.FromArgb(126,216,184),Muted=Color.FromArgb(160,180,184);
     const TextFormatFlags Flags=TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
+    const TextFormatFlags RightFlags=TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.Right|TextFormatFlags.NoPrefix;
+    const TextFormatFlags CenterFlags=TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPrefix;
     public ShopOverlay(){BackColor=Paper;}
     public bool HasBuild {get{return items.Length>=CoreCount;}}
-    int BootCount {get{return HasBuild?items.Length-CoreCount:0;}}
-    public void SetBuild(string name,BuildItem[] build,BuildItem[] boots){
-        var list=new BuildItem[0];
-        if(build!=null && build.Length==CoreCount && build.All(i=>i!=null && !string.IsNullOrWhiteSpace(i.name))){
-            list=boots==null?build:build.Concat(boots.Where(i=>i!=null && !string.IsNullOrWhiteSpace(i.name) &&
-                i.rate.HasValue && i.rate>=0 && i.rate<=100).Take(2)).ToArray();
-        }
-        string next=name+"|"+string.Join("|",list.Select(i=>i.name+"|"+i.image));
-        bool changed=next!=key || !list.Select(i=>i.owned).SequenceEqual(items.Select(i=>i.owned)) ||
-            !list.Select(i=>i.rate).SequenceEqual(items.Select(i=>i.rate));
+    bool Finished {get{return items.Take(CoreCount).All(i=>i.owned==true);}}
+    int FirstOther {get{return CoreCount+boots;}}
+    int FirstStarter {get{return CoreCount+boots+others;}}
+    // Every row shares one axis: marker, icon, name, pick rate.
+    int Edge {get{return unit;}}
+    int Pad {get{return unit*3/4;}}
+    int Band {get{return strip?Row+2:unit*5/2+2;}}
+    int Head {get{return unit*2+6;}}
+    int Row {get{return unit*2+4;}}
+    int CoreRow {get{return unit*3+3;}}
+    int Marker {get{return unit*3/2;}}
+    int CoreIcon {get{return CoreRow-10;}}
+    int NameLeft {get{return Marker+unit/2+CoreIcon+Pad;}}
+
+    static BuildItem[] Listed(BuildItem[] list,int limit,bool rated){
+        return list==null?new BuildItem[0]:list.Where(i=>i!=null && !string.IsNullOrWhiteSpace(i.name) &&
+            (!rated || (i.rate.HasValue && i.rate>=0 && i.rate<=100))).Take(limit).ToArray();
+    }
+    public void SetBuild(CardData data){
+        var core=Listed(data.items,CoreCount,false);
+        var boot=new BuildItem[0];var other=boot;var start=boot;
+        if(core.Length==CoreCount && data.items.Length==CoreCount){
+            boot=Listed(data.boots,2,true);other=Listed(data.others,6,true);start=Listed(data.starter,4,false);
+        }else core=boot;
+        var list=core.Concat(boot).Concat(other).Concat(start).ToArray();
+        string next=data.champion+"|"+boot.Length+"|"+other.Length+"|"+string.Join("|",list.Select(i=>i.name+"|"+i.image));
+        string now=data.coreRate+"|"+data.starterRate+"|"+string.Join("|",list.Select(i=>i.owned+"|"+i.rate+"|"+i.count));
         if(next!=key){
-            revision++;key=next;champion=name;Hide();ReleaseIcons();icons=new Bitmap[list.Length];
+            revision++;key=next;state="";champion=data.champion;Hide();ReleaseIcons();icons=new Bitmap[list.Length];
+            boots=boot.Length;others=other.Length;starters=start.Length;
             retryIcons=DateTime.MinValue;loadingIcons=false;
         }
-        if(changed){
-            items=list;
-            nextItem=HasBuild && build.All(i=>i.owned.HasValue)?Array.FindIndex(build,i=>i.owned==false):-1;
-            Text=champion+" 픽률 1위 빌드 | "+string.Join(" | ",items.Select((i,n)=>i.name+
-                (n>=CoreCount?" "+PickRate(i):"")+(i.owned==true?" ✓":n==nextItem?" (다음)":"")));
+        if(now!=state){
+            state=now;items=list;coreRate=data.coreRate;starterRate=data.starterRate;
+            nextItem=HasBuild && core.All(i=>i.owned.HasValue)?Array.FindIndex(core,i=>i.owned==false):-1;
+            Text=champion+" 추천 빌드 | "+string.Join(" | ",items.Select((i,n)=>i.name+(n>=CoreCount && i.rate.HasValue?" "+Percent(i.rate):"")+
+                (i.owned==true?" ✓":n==nextItem?" (다음)":"")));
             if(Visible)Invalidate();
         }
         if(HasBuild && !loadingIcons && DateTime.UtcNow>=retryIcons && icons.Any(i=>i==null))LoadIcons(revision);
@@ -257,7 +284,9 @@ sealed class ShopOverlay : PassiveOverlay {
         if(Visible)Invalidate();
     }
     void ReleaseIcons(){foreach(var b in icons)if(b!=null)b.Dispose();}
-    static string PickRate(BuildItem item){return item.rate.Value.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)+"%";}
+    static string Percent(double? rate){
+        return rate.Value.ToString(rate<9.95?"0.0":"0",System.Globalization.CultureInfo.InvariantCulture)+"%";
+    }
     public void Present(Rectangle shop,Rectangle game){
         if(!HasBuild){Hide();return;}
         if(Visible && shop==lastShop && game==lastGame)return;
@@ -265,85 +294,186 @@ sealed class ShopOverlay : PassiveOverlay {
         Bounds=PanelBounds(shop,game);
         ShowOverlay();
     }
+    static int Measure(string text,Font font){return TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),Flags&~TextFormatFlags.EndEllipsis).Width;}
+    int StarterWidth {get{return starters==0?0:Measure("시작 아이템",titleFont)+Pad+starters*(Row-1)+(starterRate.HasValue?Pad+Measure(Percent(starterRate),titleFont):0);}}
+    int ColumnWidth {get{
+        int widest=Math.Max(16*unit,2*Edge+Measure(champion,nameFont)+2*Pad+Measure("추천 빌드",itemFont));
+        for(int i=0;i<FirstOther+Math.Min(OtherLimit,others);i++)
+            widest=Math.Max(widest,2*Edge+NameLeft+Measure(items[i].name,titleFont)+Pad+Measure(i<CoreCount?"다음":Percent(items[i].rate),titleFont));
+        return Math.Min(24*unit,widest);
+    }}
+    int ColumnHeight(int otherRows){
+        return Band+(starters>0?Head+Row+6:0)+(boots>0?Head+boots*Row:0)+Head+CoreCount*CoreRow+(otherRows>0?Head+otherRows*Row:0)+unit/2+2;
+    }
+    void SizeFonts(int size){
+        if(unit==size)return;
+        DisposeFonts();unit=size;
+        nameFont=new Font("Malgun Gothic",unit*1.2f,FontStyle.Bold,GraphicsUnit.Pixel);
+        titleFont=new Font("Malgun Gothic",unit,FontStyle.Bold,GraphicsUnit.Pixel);
+        itemFont=new Font("Malgun Gothic",unit,FontStyle.Regular,GraphicsUnit.Pixel);
+        markFont=new Font("Malgun Gothic",unit*.85f,FontStyle.Bold,GraphicsUnit.Pixel);
+    }
     Rectangle PanelBounds(Rectangle shop,Rectangle game){
         shop.Offset(game.Location);
-        int size=Math.Max(11,Math.Min(18,(int)Math.Round(game.Height*.012)));
-        if(unit!=size){
-            if(itemFont!=null){titleFont.Dispose();itemFont.Dispose();}
-            unit=size;titleFont=new Font("Malgun Gothic",unit,FontStyle.Bold,GraphicsUnit.Pixel);
-            itemFont=new Font("Malgun Gothic",unit,FontStyle.Regular,GraphicsUnit.Pixel);
-        }
-        int gap=Math.Max(4,unit/2),row=unit*2+2;
-        int width=Math.Max(12*unit,Math.Min(24*unit,items.Max(i=>TextRenderer.MeasureText(i.name,titleFont).Width+
-            (i.rate.HasValue?8:7)*unit)));
-        int height=unit*2+CoreCount*row+gap+(BootCount==0?0:gap+unit*2+BootCount*row);
-        int x=shop.Right+gap,y=shop.Top+unit;
-        horizontal=false;
-        int left=shop.Left-(int)(shop.Width*.095)-gap;
-        if(x+width>game.Right-gap){
-            if(left-width>=game.Left+gap)x=left-width;
+        SizeFonts(Math.Max(11,Math.Min(18,(int)Math.Round(game.Height*.012))));
+        int gap=Math.Max(4,unit/2);
+        // Consumables, boots and the inventory fold out on the shop's left, up to this share of its width.
+        int left=shop.Left-(int)(shop.Width*.215)-gap;
+        int rightRoom=game.Right-shop.Right-2*gap,leftRoom=left-game.Left-gap,side=Math.Max(rightRoom,leftRoom);
+        int width=ColumnWidth;
+        strip=false;
+        if(width>side){
+            strip=true;
+            int full=(1+(boots>0?1:0)+(others>0?1:0))*Row+Band+Pad;
+            int below=game.Bottom-shop.Bottom-2*gap,above=shop.Top-game.Top-2*gap,room=Math.Max(below,above);
+            if(room<full && side>=10*unit){strip=false;width=side;}
             else{
-                int stripHeight=unit*2+row+gap+(BootCount==0?0:gap+row);
-                int below=game.Bottom-shop.Bottom,above=shop.Top-game.Top;
-                int rightRoom=game.Right-shop.Right-2*gap,leftRoom=left-game.Left-gap;
-                if(Math.Max(above,below)<stripHeight+2*gap && Math.Max(rightRoom,leftRoom)>=10*unit){
-                    width=Math.Min(width,Math.Max(rightRoom,leftRoom));
-                    x=rightRoom>=leftRoom?shop.Right+gap:left-width;
-                }else{
-                    horizontal=true;height=stripHeight;width=Math.Min(game.Width-2*gap,width*CoreCount);
-                    x=Math.Max(game.Left+gap,Math.Min(shop.Left,game.Right-width-gap));
-                    y=below>=height+2*gap || above<height+2*gap?shop.Bottom+gap:shop.Top-height-gap;
-                }
+                // Boots and other items drop out when even the strip does not fit.
+                int height=Band+Pad+Math.Max(1,(Math.Min(full,room)-Band-Pad)/Row)*Row;
+                width=Math.Min(game.Width-2*gap,66*unit);
+                int top=below>=height || above<height?shop.Bottom+gap:shop.Top-height-gap;
+                return new Rectangle(Math.Max(game.Left+gap,Math.Min(shop.Left,game.Right-width-gap)),
+                    Math.Max(game.Top+gap,Math.Min(top,game.Bottom-height-gap)),width,height);
             }
         }
-        y=Math.Max(game.Top+gap,Math.Min(y,game.Bottom-height-gap));
-        return new Rectangle(x,y,width,height);
+        shownOthers=Math.Min(OtherLimit,others);
+        while(shownOthers>0 && ColumnHeight(shownOthers)>game.Height-2*gap)shownOthers--;
+        int tall=ColumnHeight(shownOthers);
+        return new Rectangle(width<=rightRoom?shop.Right+gap:left-width,
+            Math.Max(game.Top+gap,Math.Min(shop.Top+unit,game.Bottom-tall-gap)),width,tall);
     }
     protected override void OnPaint(PaintEventArgs e){
         base.OnPaint(e);if(!HasBuild||unit==0)return;
-        var g=e.Graphics;int pad=unit/2,row=unit*2+2,header=unit*2;
-        using(var border=new Pen(Color.FromArgb(116,103,72)))g.DrawRectangle(border,0,0,Width-1,Height-1);
-        bool finished=items.Take(CoreCount).All(i=>i.owned==true);
-        TextRenderer.DrawText(g,champion+(finished?"  3코어 완성":"  픽률 1위 빌드"),titleFont,new Rectangle(pad+2,1,Width-2*pad-4,header),finished?Mint:Gold,Flags);
-        int available=Width-2*pad,coreCell=horizontal?available/CoreCount:available;
-        for(int i=0;i<CoreCount;i++)
-            DrawItem(g,i,pad+(horizontal?coreCell*i:0),header+(horizontal?0:row*i),coreCell,row);
-        if(BootCount==0)return;
-        int divider=header+row*(horizontal?1:CoreCount)+pad/2;
-        using(var line=new Pen(Color.FromArgb(68,87,93)))g.DrawLine(line,pad,divider,Width-pad-1,divider);
-        int top=divider+pad/2+1;
-        int labelWidth=horizontal?6*unit:available;
-        TextRenderer.DrawText(g,"신발 선택률",titleFont,new Rectangle(pad+2,top,labelWidth,horizontal?row:header),Mint,Flags);
-        int cell=horizontal?(available-labelWidth)/BootCount:available;
-        for(int i=0;i<BootCount;i++)
-            DrawItem(g,CoreCount+i,pad+(horizontal?labelWidth+cell*i:0),top+(horizontal?0:header+row*i),cell,row);
+        var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.Half;
+        Fade(g,new Rectangle(0,0,Width,Height),Paper,Depth,LinearGradientMode.Vertical);
+        using(var band=new SolidBrush(Depth))g.FillRectangle(band,0,0,Width,Band);
+        int inner=Width-2*Edge;
+        if(strip)PaintStrip(g,inner);else PaintColumn(g,inner);
+        Fade(g,new Rectangle(0,Band,Width,1),Bronze,Frame,LinearGradientMode.Horizontal);
+        g.PixelOffsetMode=PixelOffsetMode.None;
+        using(var bright=new Pen(Bronze))using(var fall=new LinearGradientBrush(new Rectangle(0,-1,1,Height+2),Bronze,Frame,LinearGradientMode.Vertical))using(var sides=new Pen(fall)){
+            g.DrawLine(sides,0,0,0,Height-1);g.DrawLine(sides,Width-1,0,Width-1,Height-1);g.DrawLine(bright,0,0,Width-1,0);
+        }
+        using(var floor=new Pen(Frame))g.DrawLine(floor,0,Height-1,Width-1,Height-1);
     }
-    void DrawItem(Graphics g,int i,int x,int y,int cell,int row){
-        int pad=unit/2,side=row-6;
-        bool boot=i>=CoreCount, owned=items[i].owned==true, isNext=i==nextItem;
-        if(isNext){
-            using(var fill=new SolidBrush(NextBackground))g.FillRectangle(fill,x-2,y,cell+2,row);
-            using(var stripe=new Pen(Gold,2))g.DrawLine(stripe,x-2,y+2,x-2,y+row-3);
+    void PaintColumn(Graphics g,int inner){
+        TextRenderer.DrawText(g,champion,nameFont,new Rectangle(Edge,0,inner,Band),Gold,Flags);
+        if(inner>=Measure(champion,nameFont)+Pad+Measure("추천 빌드",itemFont))
+            TextRenderer.DrawText(g,"추천 빌드",itemFont,new Rectangle(Edge,0,inner,Band),Muted,RightFlags);
+        int y=Band;
+        if(starters>0){
+            DrawHead(g,"시작 아이템",starterRate,Bronze,y,inner);y+=Head;
+            int icon=Row-2,indent=Marker+unit/2+(CoreIcon-icon)/2;
+            DrawStarterIcons(g,Edge+indent,y,inner-indent,icon);y+=Row+6;
         }
+        DrawHead(g,Finished?"코어 아이템 완성":"코어 아이템",coreRate,Finished?Mint:Bronze,y,inner);y+=Head;
+        DrawPath(g,y);
+        for(int i=0;i<CoreCount;i++,y+=CoreRow)DrawItem(g,i,i+1,Edge,y,inner,CoreRow);
+        if(shownOthers>0){
+            DrawHead(g,"다른 아이템",null,Bronze,y,inner);y+=Head;
+            for(int i=0;i<shownOthers;i++,y+=Row)DrawItem(g,FirstOther+i,i+1,Edge,y,inner,Row);
+        }
+        if(boots==0)return;
+        DrawHead(g,"신발",null,Bronze,y,inner);y+=Head;
+        for(int i=0;i<boots;i++,y+=Row)DrawItem(g,CoreCount+i,i+1,Edge,y,inner,Row);
+    }
+    void PaintStrip(Graphics g,int inner){
+        int starter=Math.Min(inner/2,StarterWidth),y=Band+Pad/2;
+        TextRenderer.DrawText(g,champion,nameFont,new Rectangle(Edge,0,inner-starter-Pad,Band),Gold,Flags);
+        if(starters>0){
+            int x=Width-Edge-starter,label=Measure("시작 아이템",titleFont);
+            TextRenderer.DrawText(g,"시작 아이템",titleFont,new Rectangle(x,0,label,Band),Bronze,Flags);
+            DrawStarterIcons(g,x+label+Pad,(Band-Row+2)/2,starter-label-Pad,Row-2);
+            if(starterRate.HasValue && starter==StarterWidth)TextRenderer.DrawText(g,Percent(starterRate),titleFont,new Rectangle(x,0,starter,Band),Light,RightFlags);
+        }
+        DrawCells(g,"코어 아이템",0,CoreCount,y,inner);y+=Row;
+        if(others>0 && y+Row<=Height){DrawCells(g,"다른 아이템",FirstOther,Math.Min(CoreCount,others),y,inner);y+=Row;}
+        if(boots>0 && y+Row<=Height)DrawCells(g,"신발",CoreCount,boots,y,inner);
+    }
+    static void Fade(Graphics g,Rectangle box,Color from,Color to,LinearGradientMode direction){
+        // The brush repeats at its edges, so it starts a pixel outside the box.
+        using(var brush=new LinearGradientBrush(Rectangle.Inflate(box,1,1),from,to,direction))g.FillRectangle(brush,box);
+    }
+    void DrawHead(Graphics g,string title,double? rate,Color color,int y,int width){
+        var line=new Rectangle(Edge,y+Head-Row+2,width,Row-4);
+        TextRenderer.DrawText(g,title,titleFont,line,color,Flags);
+        int from=Edge+Measure(title,titleFont)+Pad,to=Edge+width;
+        if(rate.HasValue){
+            string text=Percent(rate);
+            TextRenderer.DrawText(g,text,titleFont,line,Light,RightFlags);
+            to-=Measure(text,titleFont)+Pad;
+        }
+        if(to-from>unit)Fade(g,new Rectangle(from,line.Top+line.Height/2,to-from,1),Color.FromArgb(120,Bronze),Color.FromArgb(24,Bronze),LinearGradientMode.Horizontal);
+    }
+    void DrawStarterIcons(Graphics g,int x,int y,int width,int side){
+        for(int i=FirstStarter;i<items.Length && side<=width;i++,x+=side+unit/2,width-=side+unit/2){
+            DrawIcon(g,i,x,y,side);
+            if(items[i].count<2)continue;
+            string count=items[i].count.ToString();
+            int w=Math.Max(unit,Measure(count,markFont)+4);
+            var badge=new Rectangle(x+side-w-1,y+side-unit-1,w,unit);
+            using(var fill=new SolidBrush(Color.FromArgb(225,Depth)))g.FillRectangle(fill,badge);
+            TextRenderer.DrawText(g,count,markFont,badge,Light,CenterFlags);
+        }
+    }
+    // The line joins the core items in buying order and turns mint as they are bought.
+    void DrawPath(Graphics g,int y){
+        int x=Edge+Marker/2,half=CoreRow/2,round=Marker/2;
+        for(int i=0;i<CoreCount-1;i++)
+            using(var brush=new SolidBrush(items[i].owned==true?Mint:Path))
+                g.FillRectangle(brush,x-1,y+CoreRow*i+half+round+2,2,CoreRow-2*round-4);
+    }
+    void DrawCells(Graphics g,string title,int first,int count,int y,int width){
+        TextRenderer.DrawText(g,title,titleFont,new Rectangle(Edge,y,width,Row),first==0 && Finished?Mint:Bronze,Flags);
+        int label=Measure("다른 아이템",titleFont)+2*Pad,cell=(width-label+2*Pad)/CoreCount;
+        for(int i=0;i<count;i++)DrawItem(g,first+i,i+1,Edge+label+cell*i,y,cell-2*Pad,Row);
+    }
+    void DrawIcon(Graphics g,int i,int x,int y,int side){
+        var box=new Rectangle(x,y,side,side);
+        bool isNext=i==nextItem;
+        using(var edge=new SolidBrush(isNext?Gold:Frame))g.FillRectangle(edge,box);
+        box.Inflate(isNext?-2:-1,isNext?-2:-1);
+        using(var empty=new SolidBrush(Depth))g.FillRectangle(empty,box);
+        if(icons[i]!=null)g.DrawImage(icons[i],box);
+        if(items[i].owned==true)using(var shade=new SolidBrush(Color.FromArgb(130,Depth)))g.FillRectangle(shade,box);
+    }
+    void DrawMarker(Graphics g,int i,int rank,int x,int y,int height){
+        bool owned=items[i].owned==true,isNext=i==nextItem;
+        var box=new Rectangle(x,y+(height-Marker)/2,Marker,Marker);
+        g.SmoothingMode=SmoothingMode.AntiAlias;
         if(owned){
-            int cy=y+row/2;
-            using(var pen=new Pen(Mint,Math.Max(2,unit/6)))g.DrawLines(pen,new[]{new Point(x,cy),new Point(x+unit/3,cy+unit/4),new Point(x+unit-2,cy-unit/3)});
-        }else{
-            int rank=boot?i-CoreCount+1:i+1;
-            TextRenderer.DrawText(g,rank.ToString(),titleFont,new Rectangle(x,y,unit,row),isNext?Gold:Muted,Flags);
+            float cx=box.X+box.Width/2f,cy=box.Y+box.Height/2f,s=unit*.36f;
+            if(i<CoreCount)using(var ring=new Pen(Mint,1.4f))g.DrawEllipse(ring,box.X+1,box.Y+1,box.Width-2,box.Height-2);
+            using(var pen=new Pen(Mint,Math.Max(1.6f,unit/7f)))g.DrawLines(pen,new[]{new PointF(cx-s,cy),new PointF(cx-s*.25f,cy+s*.7f),new PointF(cx+s,cy-s*.7f)});
+        }else if(isNext){using(var fill=new SolidBrush(Gold))g.FillEllipse(fill,box);}
+        else if(i<CoreCount)using(var ring=new Pen(Path,1.4f))g.DrawEllipse(ring,box.X+1,box.Y+1,box.Width-2,box.Height-2);
+        g.SmoothingMode=SmoothingMode.None;
+        if(!owned)TextRenderer.DrawText(g,rank.ToString(),markFont,box,isNext?Depth:Muted,CenterFlags);
+    }
+    void DrawItem(Graphics g,int i,int rank,int x,int y,int width,int height){
+        bool core=i<CoreCount,owned=items[i].owned==true,isNext=i==nextItem;
+        if(isNext){
+            var row=strip?new Rectangle(x-Pad/2,y,width+Pad,height):new Rectangle(1,y,Width-2,height);
+            Fade(g,row,Color.FromArgb(62,Gold),Color.FromArgb(strip?20:0,Gold),LinearGradientMode.Horizontal);
+            using(var stripe=new SolidBrush(Gold))g.FillRectangle(stripe,row.X,y,2,height);
         }
-        var icon=new Rectangle(x+unit+2,y+(row-side)/2,side,side);
-        bool showIcon=icons[i]!=null && (!boot || cell>=13*unit);
-        if(showIcon)g.DrawImage(icons[i],icon);
-        int start=showIcon?icon.Right+pad:x+unit+2;
-        string tag=boot?PickRate(items[i]):isNext && cell>=11*unit?"다음":"";
-        int tagWidth=tag.Length==0?0:TextRenderer.MeasureText(tag,itemFont).Width+pad;
-        TextRenderer.DrawText(g,items[i].name,isNext?titleFont:itemFont,new Rectangle(start,y,Math.Max(1,x+cell-start-tagWidth),row),owned?Muted:Light,Flags);
-        if(tagWidth>0)TextRenderer.DrawText(g,tag,itemFont,new Rectangle(x+cell-tagWidth,y,tagWidth-pad,row),boot?Mint:Gold,
-            TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
+        DrawMarker(g,i,rank,x,y,height);
+        // Smaller icons sit on the same centre line as the core icons.
+        int side=height==CoreRow?CoreIcon:height-6,column=strip?side:CoreIcon;
+        DrawIcon(g,i,x+Marker+unit/2+(column-side)/2,y+(height-side)/2,side);
+        int start=x+Marker+unit/2+column+Pad;
+        string tag=!core?Percent(items[i].rate):isNext && width>=13*unit?"다음":"";
+        int tagWidth=tag.Length==0?0:Measure(tag,titleFont)+Pad,nameWidth=x+width-start-tagWidth;
+        if(nameWidth>=3*unit)TextRenderer.DrawText(g,items[i].name,core?titleFont:itemFont,new Rectangle(start,y,nameWidth,height),owned?Muted:Light,Flags);
+        if(tagWidth>0)TextRenderer.DrawText(g,tag,titleFont,new Rectangle(x,y,width,height),isNext?Gold:owned?Muted:Light,RightFlags);
+    }
+    void DisposeFonts(){
+        if(itemFont==null)return;
+        nameFont.Dispose();titleFont.Dispose();itemFont.Dispose();markFont.Dispose();
+        itemFont=null;
     }
     protected override void Dispose(bool disposing){
-        if(disposing){revision++;ReleaseIcons();if(itemFont!=null){itemFont.Dispose();titleFont.Dispose();}}
+        if(disposing){revision++;ReleaseIcons();DisposeFonts();}
         base.Dispose(disposing);
     }
 }

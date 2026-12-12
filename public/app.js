@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const view = $('view'), dialog = $('detail');
+const view = $('view'), championPage = $('champion-page');
 const grades = ['전체','실버','골드','프리즘'];
 const gradeNames = {silver:'실버',gold:'골드',prismatic:'프리즘'};
 const colors = {'실버':'silver','골드':'gold','프리즘':'prism'};
@@ -18,8 +18,9 @@ const im = (url,extra='') => '<img src="/image?url='+encodeURIComponent(url)+'" 
 const pct = n => n.toFixed(2)+'%';
 const dateText = timestamp => new Intl.DateTimeFormat('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Seoul'}).format(timestamp);
 const dateIso = iso => iso.replaceAll('-','.');
-const usageChampionId = (hash=location.hash) => Number(hash.match(/^#usage\/champions\/(\d+)$/)?.[1]) || 0;
-const route = (hash=location.hash) => hash==='#mine' ? 'mine' : hash==='#usage' || usageChampionId(hash) ? 'usage' : 'board';
+// Older bookmarks use #usage/champions/.
+const championId = (hash=location.hash) => Number(hash.match(/^#(?:usage\/)?champions\/(\d+)$/)?.[1]) || 0;
+const route = (hash=location.hash) => championId(hash) ? 'champion' : hash==='#mine' ? 'mine' : hash==='#usage' ? 'usage' : 'board';
 const tag = rarity => '<span class="rarity r-'+(colors[rarity] || 'silver')+'">'+escape(rarity)+'</span>';
 const source = (url,label) => '<a class="source" href="'+escape(url)+'" target="_blank" rel="noopener">'+label+'</a>';
 const tierMark = tier => /^[SABCDE]$/.test(tier) ? '<span class="tier-mark" data-tier="'+tier+'">'+tier+'티어</span>' : '미집계';
@@ -28,28 +29,29 @@ function filterButtons(values,active,attribute,label) {
   return '<div class="filters" role="group" aria-label="'+label+'">'+values.map(([value,text]) =>
     '<button type="button" data-'+attribute+'="'+escape(value)+'" aria-pressed="'+(active===value)+'">'+text+'</button>').join('')+'</div>';
 }
+const augmentButton = (name,content,extra='') => '<button type="button" class="augment-open'+(extra&&' '+extra)+'" data-augment="'+escape(name)+'" aria-haspopup="dialog">'+content+'</button>';
 function cardAugments(champ) {
   const shown = (champ.augments || []).filter(a => state.boardRarity==='전체' || a.rarity===state.boardRarity).slice(0,3);
-  const rows = shown.map(a => '<li>'+im(a.image,'width="30" height="30"')+'<span>'+escape(a.name)+'</span>'+tag(a.rarity)+'</li>').join('');
+  const rows = shown.map(a => '<li>'+augmentButton(a.name,im(a.image,'width="30" height="30"')+'<span>'+escape(a.name)+'</span>'+tag(a.rarity))+'</li>').join('');
   return rows ? '<ul class="card-aug-list">'+rows+'</ul>' : '<p class="empty">집계된 S티어 증강이 없어요.</p>';
 }
 function cardStats(champ) {
   const build = champ.builds[0];
-  const core = build.items.map(i => '<div class="item">'+im(i.image)+'<span>'+escape(i.name)+'</span></div>').join('<span class="arrow" aria-hidden="true">›</span>');
-  return '<div class="line"><h4>'+icon('blade')+'3코어 빌드</h4><span class="stat">픽률 <b>'+pct(build.rate)+'</b></span></div>'+
-    '<div class="core">'+core+'</div><div class="card-augs"><div class="line"><h4>'+tierMark('S')+'추천 증강</h4></div>'+
+  const core = build?.items.map(i => '<div class="item">'+im(i.image)+'<span>'+escape(i.name)+'</span></div>').join('<span class="arrow" aria-hidden="true">›</span>');
+  return '<div class="line"><h4>'+icon('blade')+'3코어 빌드</h4>'+(build?'<span class="stat">픽률 <b>'+pct(build.rate)+'</b></span>':'')+'</div>'+
+    (build?'<div class="core">'+core+'</div>':'<p class="empty">이번 패치는 아직 집계되지 않았어요.</p>')+'<div class="card-augs"><div class="line"><h4>'+tierMark('S')+'추천 증강</h4></div>'+
     '<div data-augments-for="'+champ.id+'">'+cardAugments(champ)+'</div></div>';
 }
 function championCard(champ) {
   const image=champ.image_url || champ.image;
   const art=champ.art ? im(champ.art,'data-fallback="'+escape(image)+'"') : im(image);
-  const stats=champ.builds?.length ? cardStats(champ) :
+  const stats=champ.builds ? cardStats(champ) :
     '<p class="empty">빌드와 증강을 불러오는 중…</p>';
   return '<article class="card"><div class="art" data-key="'+escape(champ.key)+'">'+art+
     (champ.tier ? '<span class="card-tier">'+escape(champ.tier)+'티어</span>' : '')+
     '<div class="art-title"><span class="rank">'+champ.rank+'<small>위</small></span><h3>'+escape(champ.name)+'</h3></div></div>'+
-    '<div class="card-body"><div'+(champ.builds?.length?'':' data-missing-stats="'+champ.champion_id+'"')+'>'+stats+'</div>'+
-    '<button type="button" class="details-btn" data-champ="'+escape(champ.key)+'" aria-label="'+escape(champ.name)+' 상세 보기" aria-haspopup="dialog">챔피언 상세</button></div></article>';
+    '<div class="card-body"><div'+(champ.builds?'':' data-missing-stats="'+champ.champion_id+'"')+'>'+stats+'</div>'+
+    '<a class="details-btn" href="#champions/'+(champ.champion_id ?? champ.id)+'" aria-label="'+escape(champ.name)+' 상세 보기">챔피언 상세</a></div></article>';
 }
 function cardPageButton(step, label) {
   return '<button type="button" data-card-step="'+step+'" aria-controls="champion-cards" aria-label="'+label+'">'+
@@ -131,19 +133,6 @@ view.addEventListener('keydown',event=>{
   event.preventDefault();
   updateCardNav(event.key==='ArrowLeft'?-1:1);
 });
-function showDetails(c) {
-  if (!c) return;
-  $('detail-context').textContent=c.tier?c.tier+'티어':'챔피언 상세';
-  $('detail-title').textContent=c.name;
-  const art=$('detail-art');
-  art.dataset.fallback=c.image;
-  art.src='/image?url='+encodeURIComponent(c.art);
-  art.hidden=false;
-  renderChampionStats($('detail-body'),c);
-  if (!dialog.open) dialog.showModal();
-  $('detail-body').scrollTop=0;
-}
-
 async function loadSpellPairs(host,id) {
   if(host.dataset.state==='loading' || host.dataset.state==='ready')return;
   host.dataset.state='loading';
@@ -168,32 +157,122 @@ async function loadSpellPairs(host,id) {
   }
   if(!host.isConnected)return;
   const [first,...others]=pairs;
-  host.innerHTML=first ? '<div class="spell-pair">'+first.map(spell=>
-    '<span class="loadout-spell">'+im(spell.image,'width="42" height="42"')+'<strong>'+escape(spell.name)+'</strong></span>'
-  ).join('<span class="spell-plus" aria-hidden="true">+</span>')+'</div>'+
-    others.map(pair=>'<p class="spell-alternative"><span>다른 조합</span> '+pair.map(s=>escape(s.name)).join(' + ')+'</p>').join('')+
-    (savedPatch?'<p class="spell-snapshot-note">'+escape(savedPatch)+' 패치 저장본</p>':'')
+  const names=pair=>pair.map(spell=>escape(spell.name)).join(' + ');
+  host.innerHTML=first ? '<div class="spell-pair"><span class="icon-row">'+first.map(spell=>thumb(spell,46)).join('')+'</span>'+
+    '<div><p class="spell-names">'+names(first)+'</p>'+
+    others.map(pair=>'<p class="spell-alternative">다른 조합 <span>'+names(pair)+'</span></p>').join('')+
+    (savedPatch?'<p class="spell-snapshot-note">'+escape(savedPatch)+' 패치 저장본</p>':'')+'</div></div>'
     : '이 챔피언의 주문 조합은 아직 집계되지 않았어요.';
   host.dataset.state='ready';
 }
+const rateGames=row=>'<span class="rate-games"><b>'+row.rate.toFixed(1)+'%</b> <span>'+row.games.toLocaleString('ko-KR')+'판</span></span>';
+const thumb=(item,size,extra='')=>'<span class="item-icon" title="'+escape(item.name)+'">'+im(item.image,'width="'+size+'" height="'+size+'"')+extra+'</span>';
+const itemIcon=(item,size,count=1)=>thumb(item,size,'<span class="sr-only">'+escape(item.name)+(count>1?' '+count+'개':'')+'</span>'+(count>1?'<b aria-hidden="true">'+count+'</b>':''));
+// Every row on the right shares these columns: title, content, pick rate.
+const buildRow=(title,body,kind='')=>'<section class="build-row '+kind+'"><h3>'+title+'</h3><div>'+body+'</div></section>';
+const buildSet=(body,row)=>'<div class="build-set">'+body+rateGames(row)+'</div>';
+const notCounted=text=>'<p class="empty">'+text+'</p>';
+
+// Tier and rank come from OP.GG, pick rates from arammayhem.com. Either can arrive after the champion itself.
+function championFacts(id) {
+  const {board,usage}=state.data;
+  const entry=board?.catalog?.find(c=>c.champion_id===id);
+  const row=entry && usage?.champions.find(r=>r.key===entry.key || r.name===entry.name);
+  const missing='<span class="pending">집계 전</span>';
+  const ranked=entry?.rank>0;
+  const facts=[
+    ['티어',entry?.tier>0?entry.tier+'티어':missing],
+    ['챔피언 순위',ranked?entry.rank+'위<small>/ '+board.catalog.length+'명</small>':missing],
+    ['픽률',row?row.rate.toFixed(2)+'%':missing],
+    ['픽률 순위',row?row.rank+'위':missing],
+    ['지난 패치 대비 픽률',row?usageDelta(row.change):missing]
+  ];
+  return facts.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>').join('');
+}
+function refreshFacts() {
+  for(const facts of document.querySelectorAll('[data-facts-for]'))facts.innerHTML=championFacts(Number(facts.dataset.factsFor));
+}
+function augmentBoard(ranking) {
+  return grades.slice(1).map(rarity=>{
+    const picks=ranking.filter(a=>a.rarity===rarity && a.rank>0).slice(0,8);
+    const rows=picks.map(a=>'<li data-tier="'+escape(a.tier)+'">'+augmentButton(a.name,'<span class="augment-icon">'+im(a.image,'width="42" height="42"')+
+      '<b aria-hidden="true">'+escape(a.tier)+'</b></span><span>'+escape(a.name)+'<span class="sr-only"> '+escape(a.tier)+'티어</span></span>')+'</li>').join('');
+    return '<div class="rarity-column r-'+colors[rarity]+'"><h4>'+rarity+'</h4>'+(rows?'<ol>'+rows+'</ol>':'<p class="empty">아직 집계된 증강이 없어요.</p>')+'</div>';
+  }).join('');
+}
+function coreRanks(builds) {
+  if(!builds.length)return buildRow('코어 아이템',notCounted('이번 패치 3코어 빌드는 아직 집계되지 않았어요.'));
+  const rows=builds.map((build,i)=>'<li><span class="core-rank">'+(i+1)+'<span>순위</span></span>'+
+    '<ol class="core-items">'+build.items.map(item=>'<li>'+(i?itemIcon(item,36):thumb(item,56)+'<span class="core-name">'+escape(item.name)+'</span>')+'</li>').join('')+'</ol>'+rateGames(build)+'</li>').join('');
+  return '<section class="core-build"><h3>코어 아이템</h3><ol class="core-ranks">'+rows+'</ol></section>';
+}
+function rateRow(title,items) {
+  return buildRow(title,items.length?'<ul class="item-rates">'+items.map(item=>
+    '<li>'+itemIcon(item,32)+'<b>'+item.rate.toFixed(item.rate<9.95?1:0)+'%</b></li>').join('')+'</ul>':notCounted('집계 전'));
+}
+function earlyRows(c) {
+  return buildRow('시작 아이템',c.starter?buildSet('<span class="icon-row">'+c.starter.items.map(i=>itemIcon(i,32,i.count)).join('')+'</span>',c.starter):notCounted('집계 전'))+
+    rateRow('신발',c.boots || []);
+}
+function itemRows(c) {
+  const core=new Set((c.builds[0]?.items || []).map(i=>i.name));
+  return '<div class="build-group">'+coreRanks(c.builds)+'</div><div class="build-group">'+rateRow('다른 아이템',c.items.filter(i=>!core.has(i.name)).slice(0,4))+'</div>';
+}
+function skillRoute(skills) {
+  if(!skills)return buildRow('스킬 순서',notCounted(skills===null?'이번 패치 스킬 순서는 아직 집계되지 않았어요.':'스킬 순서를 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.'));
+  const priority='<span class="icon-row"><span class="sr-only">먼저 올리는 순서 </span>'+skills.priority.map(key=>
+    thumb(skills.spells.find(s=>s.key===key),32,'<b>'+key+'</b>')).join('<span class="step" aria-hidden="true">›</span>')+'</span>';
+  const rows=skills.spells.map(spell=>'<tr><th scope="row">'+spell.key+'<span class="sr-only"> '+escape(spell.name)+'</span></th>'+
+    skills.order.map((key,i)=>key===spell.key?'<td class="on">'+(i+1)+'</td>':'<td></td>').join('')+'</tr>').join('');
+  return buildRow('스킬 순서',buildSet(priority,skills))+
+    '<table class="skill-grid" aria-label="레벨마다 올리는 스킬"><tbody>'+rows+'</tbody></table>';
+}
 function renderChampionStats(host,c) {
   const prefix=host.id;
-  const builds = c.builds.map(b=>'<div class="build-line"><div class="build-items">'+b.items.map(i=>'<span>'+im(i.image)+escape(i.name)+'</span>').join('<i aria-hidden="true">›</i>')+'</div><small>'+pct(b.rate)+'<br>'+b.games.toLocaleString('ko-KR')+'판</small></div>').join('');
-  const items = c.items.map((i,j)=>'<tr><td>'+(j+1)+'</td><td><span class="stat-item">'+im(i.image)+escape(i.name)+'</span></td><td>'+pct(i.rate)+'</td><td>'+i.games.toLocaleString('ko-KR')+'</td></tr>').join('');
+  const top=c.builds[0];
+  const thin=!top || top.games<30;
   const ranking=(c.ranking || []).slice().sort((a,b)=>(a.rank>0?a.rank:Infinity)-(b.rank>0?b.rank:Infinity));
+  host.innerHTML='<div class="build-tabs" role="tablist" aria-label="챔피언 정보">'+
+    '<button type="button" role="tab" id="'+prefix+'-tab-build" aria-selected="true">빌드</button>'+
+    '<button type="button" role="tab" id="'+prefix+'-tab-augs" aria-selected="false" tabindex="-1">증강 순위</button></div>'+
+    '<section class="facts"><h2>아수라장 통계</h2><dl data-facts-for="'+c.id+'">'+championFacts(c.id)+'</dl></section>'+
+    '<div role="tabpanel" aria-labelledby="'+prefix+'-tab-build"><div class="build-panel">'+
+      '<section class="augment-board"><div class="board-head"><h3>추천 증강</h3><span class="sub">희귀도별 순위 순서예요. 누르면 효과가 나와요.</span></div><div class="rarity-columns">'+augmentBoard(ranking)+'</div>'+
+      '<button type="button" class="all-augments">전체 증강 '+ranking.length+'개 순위 보기</button></section>'+
+      '<div class="build-side"><div class="build-group">'+buildRow('소환사 주문','<div class="spell-loadout" role="status"></div>','spells')+earlyRows(c)+'</div>'+
+      itemRows(c)+'<div class="build-group">'+skillRoute(c.skills)+'</div></div>'+
+      '<p class="build-note">'+(thin?'<strong>이번 패치 표본이 아직 적어요.</strong> '+(top?'가장 많이 간 빌드가 '+top.games+'판이에요. ':''):'')+
+      '<span>픽률과 판수는 아수라장 게임만 집계했어요.</span> '+source(c.url+'/items','OP.GG 아이템')+' '+source(c.url+'/skills','OP.GG 스킬')+'</p></div></div>'+
+    '<div role="tabpanel" aria-labelledby="'+prefix+'-tab-augs" hidden><div class="usage-panel rank-panel"></div></div>';
+  renderAugmentRanks(host.querySelector('.rank-panel'),ranking,c.url);
+  const tabs=[...host.querySelectorAll('[role=tab]')], panels=[...host.querySelectorAll('[role=tabpanel]')];
+  const select=(index,focus)=>{
+    tabs.forEach((tab,i)=>{tab.setAttribute('aria-selected',String(i===index));tab.tabIndex=i===index?0:-1;panels[i].hidden=i!==index;});
+    if(focus)tabs[index].focus({preventScroll:true});
+    if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'});
+  };
+  tabs.forEach((tab,i)=>{
+    tab.onclick=()=>select(i);
+    tab.onkeydown=event=>{
+      const next={ArrowLeft:(i+tabs.length-1)%tabs.length,ArrowRight:(i+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
+      if(next===undefined)return;
+      event.preventDefault();
+      select(next,true);
+    };
+  });
+  host.querySelector('.all-augments').onclick=()=>select(1,true);
+  loadSpellPairs(host.querySelector('.spell-loadout'),c.id);
+}
+function renderAugmentRanks(host,ranking,url) {
   let rarity='전체';
   try {
     const saved=localStorage.getItem('mayhem-rank-rarity');
     if(grades.includes(saved))rarity=saved;
   } catch {}
   const tiers=['S','A','B','C','D','E'].filter(tier=>ranking.some(a=>a.tier===tier));
-  host.innerHTML='<div class="detail-nav" role="group" aria-label="챔피언 통계"><button aria-pressed="true" aria-controls="'+prefix+'-augs">증강 순위</button><button aria-pressed="false" aria-controls="'+prefix+'-build">캐릭터 빌드</button></div>'+
-    '<section class="dialog-section" id="'+prefix+'-augs"><div class="rank-tools"><div class="filter-wrap"><span class="filter-label">희귀도</span>'+filterButtons(grades.map(g=>[g,g]),rarity,'rank-rarity','증강 희귀도')+'</div>'+
-    '<select class="detail-tier" aria-label="증강 티어"><option value="">전체 티어</option>'+tiers.map(tier=>'<option value="'+tier+'">'+tier+'티어</option>').join('')+'</select></div><p class="rank-count sub" role="status"></p><div class="rank-table"></div>'+
-    '<div class="dialog-footer">'+source(c.url+'/augments','OP.GG 증강 통계')+'</div></section>'+
-    '<div id="'+prefix+'-build" hidden><section class="dialog-section spell-section"><div class="line"><h3>소환사 주문</h3>'+source(c.url,'OP.GG 주문 조합')+'</div><div class="spell-loadout" role="status"></div></section>'+
-    '<section class="dialog-section"><div class="line"><h3>3코어 빌드</h3><span class="sub">픽률순</span></div>'+builds+'</section>'+
-    '<section class="dialog-section"><h3>자주 쓰는 아이템</h3><table class="stats-table"><thead><tr><th>순위</th><th>아이템</th><th>픽률</th><th>판수</th></tr></thead><tbody>'+items+'</tbody></table><div class="dialog-footer">'+source(c.url+'/items','OP.GG 아이템 통계')+'</div></section></div>';
+  host.innerHTML='<div class="rank-tools"><div class="filter-wrap"><span class="filter-label">희귀도</span>'+filterButtons(grades.map(g=>[g,g]),rarity,'rank-rarity','증강 희귀도')+'</div>'+
+    '<select class="detail-tier" aria-label="증강 티어"><option value="">전체 티어</option>'+tiers.map(tier=>'<option value="'+tier+'">'+tier+'티어</option>').join('')+'</select></div>'+
+    '<p class="rank-count sub" role="status"></p><div class="rank-table"></div><p class="build-note">'+source(url+'/augments','OP.GG 증강 통계')+'</p>';
   const select=host.querySelector('.detail-tier');
   const buttons=host.querySelectorAll('[data-rank-rarity]');
   function renderRanks(){
@@ -202,8 +281,10 @@ function renderChampionStats(host,c) {
     const total=pool.filter(a=>a.rank>0).length;
     const rows=pool.map((a,i)=>({a,rank:all?a.rank:i+1})).filter(({a})=>!select.value || a.tier===select.value);
     host.querySelector('.rank-count').textContent=rarity+' 증강 '+total+'개'+(select.value?' 중 '+select.value+'티어 '+rows.length+'개':'');
-    const tr=rows.map(({a,rank})=>'<tr><td>'+tierMark(a.tier)+'</td><th scope="row">'+escape(a.name)+(all && a.rarity?' '+tag(a.rarity):'')+'</th><td>'+(a.rank>0?rank+'위':'미집계')+(!all && a.rank>0?'<small>전체 '+a.rank+'위</small>':'')+'</td></tr>').join('');
-    host.querySelector('.rank-table').innerHTML=rows.length?'<table class="augment-ranks"><thead><tr><th>티어</th><th>증강</th><th>'+rarity+' 순위</th></tr></thead><tbody>'+tr+'</tbody></table>':'<p class="empty">이 조건에 맞는 증강이 없어요.</p>';
+    const tr=rows.map(({a,rank})=>'<tr><td>'+(a.rank>0?rank+'위':'미집계')+(!all && a.rank>0?'<small>전체 '+a.rank+'위</small>':'')+'</td>'+
+      '<th scope="row">'+augmentButton(a.name,(a.image?im(a.image,'width="36" height="36" loading="lazy"'):'')+'<span>'+escape(a.name)+'</span>','rank-name')+'</th>'+
+      '<td>'+(a.rarity?tag(a.rarity):'')+'</td><td>'+tierMark(a.tier)+'</td></tr>').join('');
+    host.querySelector('.rank-table').innerHTML=rows.length?'<table class="augment-ranks"><thead><tr><th scope="col">순위</th><th scope="col">증강</th><th scope="col">희귀도</th><th scope="col">티어</th></tr></thead><tbody>'+tr+'</tbody></table>':'<p class="empty">이 조건에 맞는 증강이 없어요.</p>';
     for(const btn of buttons)btn.setAttribute('aria-pressed',String(btn.dataset.rankRarity===rarity));
   }
   for(const btn of buttons)btn.onclick=()=>{
@@ -213,25 +294,31 @@ function renderChampionStats(host,c) {
   };
   select.onchange=renderRanks;
   renderRanks();
-  const tabs=host.querySelectorAll('.detail-nav button');
-  for(const button of tabs)button.onclick=()=>{
-    for(const tab of tabs){
-      tab.setAttribute('aria-pressed',String(tab===button));
-      $(tab.getAttribute('aria-controls')).hidden=tab!==button;
-    }
-    if(button===tabs[1])loadSpellPairs(host.querySelector('.spell-loadout'),c.id);
-    host.scrollTop=0;
-    if(host.id==='mine-stats' && host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'});
-  };
+}
+// Shared by the champion page and 내 챔피언. A newer call replaces the body, which drops the older response.
+async function loadChampion(host,id,bodyId) {
+  host.innerHTML='<div id="'+bodyId+'" class="champion-build"><p class="loading" role="status">빌드와 증강을 불러오는 중…</p></div>';
+  const body=host.firstElementChild;
+  try{
+    const champion=await championDetails(id);
+    if(!body.isConnected)return null;
+    renderChampionStats(body,champion);
+    return champion;
+  }catch{
+    if(!body.isConnected)return null;
+    body.innerHTML='<p class="notice">빌드와 증강을 불러오지 못했어요. <button type="button" class="retry">다시 시도</button></p>';
+    body.querySelector('button').onclick=()=>loadChampion(host,id,bodyId).then(champion=>{if(champion && championId()===id)nameChampionPage(champion);});
+    return null;
+  }
 }
 // Older saved pick-rate snapshots only have the Korean name and rarity.
 const savedAugmentIcons=JSON.parse($('augment-icon-files')?.textContent || '{}');
 function usageAugment(row, rarityTag) {
   const file=savedAugmentIcons[row.name];
   const image=row.image || (file && 'https://arammayhem.com/augments/'+file);
-  return '<div class="usage-augment"><span class="augment-portrait" aria-hidden="true">'+
+  return augmentButton(row.name,'<span class="augment-portrait" aria-hidden="true">'+
     (image?'<img src="'+escape(image)+'" alt="" decoding="async" width="42" height="42">':'')+
-    '</span><span class="augment-label"><strong>'+escape(row.name)+'</strong>'+rarityTag+'</span></div>';
+    '</span><span class="augment-label"><strong>'+escape(row.name)+'</strong>'+rarityTag+'</span>','usage-augment');
 }
 function usageDelta(change) {
   if(!Number.isFinite(change))return '<span class="patch-delta pending">집계 전</span>';
@@ -253,7 +340,7 @@ function usageTable() {
   const tr = rows.map(row=>{
     const rarityTag=gradeNames[row.rarity]?tag(gradeNames[row.rarity]):'';
     const champion=state.kind==='champions' && (state.catalog?.get(row.key)||state.catalog?.get(row.name));
-    const name=champion ? '<a class="champion-link" href="#usage/champions/'+champion.champion_id+'" aria-haspopup="dialog">'+
+    const name=champion ? '<a class="champion-link" href="#champions/'+champion.champion_id+'">'+
       im(champion.image_url,'width="36" height="36" decoding="async"')+'<strong>'+escape(row.name)+'</strong></a>' :
       augments?usageAugment(row,rarityTag):'<strong>'+escape(row.name)+'</strong>';
     const rate='<span class="pick-rate"><b>'+row.rate.toFixed(2)+'<small>%</small></b><span class="rate-track" aria-hidden="true"><i style="width:'+Math.min(100,Math.max(0,row.rate))+'%"></i></span></span>';
@@ -269,22 +356,91 @@ function usageView(data) {
     '<input class="search" id="search" type="search" autocomplete="off" aria-label="이름 검색" placeholder="이름 검색" value="'+escape(state.search)+'"></div>'+
     '<p class="usage-note">arammayhem.com 집계'+(state.kind==='augments'?' (모든 챔피언 기준)':'')+'</p><div id="usage-table"></div></section>';
 }
+// One popover shows the effect of whichever augment was pressed.
+const tip=$('augment-tip'), augmentDetails=new Map();
+let tipFor=null, tipClosed={button:null,at:0};
+const tipLines=text=>text.split('\n').map(line=>'<p>'+line.split(/(\d+(?:\.\d+)?%?|^(?:퀘스트|보상):)/).map((part,i)=>i%2?'<b>'+escape(part)+'</b>':escape(part)).join('')+'</p>').join('');
+function placeTip() {
+  const at=tipFor.getBoundingClientRect(), gap=8, edge=12, width=document.documentElement.clientWidth;
+  const below=at.bottom+gap, above=at.top-gap-tip.offsetHeight;
+  tip.style.left=window.scrollX+Math.max(edge,Math.min(at.left,width-tip.offsetWidth-edge))+'px';
+  tip.style.top=window.scrollY+(below+tip.offsetHeight>window.innerHeight-edge && above>edge?above:below)+'px';
+}
+async function openAugment(button) {
+  const shown=button.dataset.augment, name=shown.replace(/^퀘스트: /,'');
+  const effect=state.data.board?.effects?.[name], image=button.querySelector('img:not([hidden])');
+  tip.innerHTML='<div class="tip-head">'+(image?'<img src="'+escape(image.getAttribute('src'))+'" alt="" width="40" height="40">':'')+
+    '<h3 id="augment-tip-name">'+escape(shown)+'</h3>'+(effect?tag(effect.rarity):'')+'</div>'+
+    '<div class="tip-effect">'+tipLines(effect?.text || '')+'</div><div class="tip-more" role="status"></div>';
+  tipFor=button;
+  tip.showPopover();
+  tip.focus({preventScroll:true});
+  button.classList.add('opened');
+  placeTip();
+  if(effect && !effect.partial)return;
+  const more=tip.querySelector('.tip-more');
+  if(!effect?.text)more.textContent='효과를 불러오는 중…';
+  let detail=augmentDetails.get(name);
+  if(!detail){
+    try{
+      const response=await fetch('/api/augment?name='+encodeURIComponent(name));
+      if(!response.ok)throw Error('augment');
+      detail=await response.json();
+      augmentDetails.set(name,detail);
+    }catch{detail={failed:true};}
+  }
+  if(!more.isConnected)return;
+  more.innerHTML=detail.text?'<div class="tip-effect">'+tipLines(detail.text)+'</div>'+source(detail.url,'arammayhem.com 설명'):
+    effect?.text?'<p>일부 수치는 OP.GG에 나와 있지 않아요.</p>':'<p>'+(detail.failed?'효과 설명을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.':'아직 효과 설명이 올라오지 않은 증강이에요.')+'</p>';
+  placeTip();
+}
+const closeTip=()=>{if(tip.matches(':popover-open'))tip.hidePopover();};
+tip.addEventListener('beforetoggle',event=>{
+  if(event.newState==='open')return;
+  tipFor?.classList.remove('opened');
+  tipClosed={button:tipFor,at:performance.now()};
+});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-augment]');
+  if(!button)return;
+  // Pressing the same augment again closes it; the browser has already done so by now.
+  if(tipClosed.button===button && performance.now()-tipClosed.at<400){tipClosed.button=null;return;}
+  if(tip.matches(':popover-open'))tip.hidePopover();
+  else openAugment(button);
+});
+let viewKey=null;
 function render() {
-  const tab=route(), isBoard=tab==='board', isMine=tab==='mine';
+  const tab=route(), isBoard=tab==='board', isMine=tab==='mine', isChampion=tab==='champion';
   const data=tab==='usage'?state.data.usage:state.data.board;
   for(const link of document.querySelectorAll('.mast nav a')){
     if(link.id==='nav-'+tab)link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   }
-  $('title').textContent=isMine?'내 챔피언':isBoard?'아수라장 티어표':'아수라장 픽률';
-  document.title=$('title').textContent;
+  document.body.dataset.tab=tab;
+  $('back').hidden=$('title-portrait').hidden=!isChampion;
+  $('follow-strip').hidden=isChampion;
+  if(!isChampion){
+    $('title').textContent=isMine?'내 챔피언':isBoard?'아수라장 티어표':'아수라장 픽률';
+    document.title=$('title').textContent;
+  }
   $('meta').innerHTML=data?'<span class="patch">패치 '+escape(data.patch)+'</span><small>'+(tab==='usage'?dateIso(data.date)+' 집계':dateText(data.checked)+' 확인')+'</small>':'';
-  $('status').innerHTML=state.data.failures?.[isMine?'board':tab]&&data?'<p class="notice">통계를 갱신하지 못했어요. 마지막으로 저장한 통계예요.</p>':'';
-  view.hidden=isMine;
+  $('status').innerHTML=state.data.failures?.[tab==='usage'?'usage':'board']&&data?'<p class="notice">통계를 갱신하지 못했어요. 마지막으로 저장한 통계예요.</p>':'';
+  view.hidden=isMine || isChampion;
   $('my-champion').hidden=!isMine;
+  championPage.hidden=!isChampion;
   renderPickSummary();
-  if(isMine){renderMine();return;}
-  if(mineKey!==null){$('my-champion').replaceChildren();mineKey=null;}
+  if(!isMine && mineKey!==null){$('my-champion').replaceChildren();mineKey=null;}
+  if(!isChampion && pageKey!==null){championPage.replaceChildren();pageKey=null;}
+  if(isMine){renderMine();refreshFacts();return;}
+  if(isChampion){renderChampionPage(championId());refreshFacts();return;}
+  // Coming back from a champion keeps the list exactly as it was left.
+  const key=[tab,data?.checked,data?.patch,Boolean(state.data.failures)].join('/');
+  if(viewKey===key){
+    const rail=isBoard && $('champion-cards');
+    if(rail){rail.scrollTo({left:rail.children[Number(rail.dataset.page || 0)].offsetLeft,behavior:'instant'});updateCardNav();}
+    return;
+  }
+  viewKey=key;
   if(!data){view.innerHTML=state.data.failures?'<p class="notice">통계를 불러오지 못했어요. <button class="retry">다시 시도</button></p>':'<p class="loading">통계를 불러오는 중…</p>';return;}
   view.innerHTML=isBoard?boardView(data):usageView(data);
   if(!isBoard)usageTable();
@@ -299,19 +455,8 @@ view.addEventListener('click',event=>{
     state.kind='champions';state.search='';state.page=0;
     return;
   }
-  const link=event.target.closest('a.champion-link');
-  if(link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button===0){
-    event.preventDefault();
-    history.pushState({fromUsage:true},'',link.hash);
-    syncRoute('usage');return;
-  }
   const b=event.target.closest('button');
   if(!b)return;
-  if(b.dataset.champ){
-    const c=state.catalog.get(b.dataset.champ) || state.data.board.champions.find(c=>c.key===b.dataset.champ);
-    if(c)openChampion({id:c.champion_id ?? c.id,name:c.name,tier:c.tier});
-    return;
-  }
   if(b.hasAttribute('data-retry-card')){
     b.disabled=true;
     fillCardStats(state.data.board,b.closest('[data-missing-stats]'));
@@ -327,7 +472,7 @@ view.addEventListener('click',event=>{
     return;
   }
   if(b.dataset.cardStep){updateCardNav(Number(b.dataset.cardStep));return;}
-  if(b.dataset.kind){state.kind=b.dataset.kind;state.page=0;state.search='';render();view.querySelector('[data-kind="'+state.kind+'"]').focus({preventScroll:true});}
+  if(b.dataset.kind){state.kind=b.dataset.kind;state.page=0;state.search='';viewKey=null;render();view.querySelector('[data-kind="'+state.kind+'"]').focus({preventScroll:true});}
   if(b.dataset.step){state.page+=Number(b.dataset.step);usageTable();}
   if(b.classList.contains('retry'))loadData();
 });
@@ -339,18 +484,33 @@ document.addEventListener('error',event=>{
     const url=image.dataset.fallback;delete image.dataset.fallback;image.src='/image?url='+encodeURIComponent(url);
   }
 },true);
-dialog.querySelector('.close').onclick=()=>dialog.close();
-dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
+// The list stays in the document while a champion page is open, so its place can be restored.
+history.scrollRestoration='manual';
+let list={tab:'usage',scroll:0,focus:null,opened:false};
+const listNames={board:'티어표',usage:'픽률 통계'};
 function syncRoute(previousTab) {
-  const tab=route(), id=usageChampionId();
-  if (tab!==previousTab) {render();window.scrollTo(0,0);}
-  if(id){
-    const champion=state.data.board?.catalog?.find(c=>c.champion_id===id);
-    openChampion({id,name:champion?.name||'챔피언 상세',tier:champion?.tier});
-  }else if(dialog.open)dialog.close();
+  const tab=route();
+  if(tab==='champion'){
+    if(listNames[previousTab])list={tab:previousTab,scroll:window.scrollY,focus:document.activeElement,opened:true};
+    else if(previousTab!=='champion')list.opened=false;
+    $('back').href='#'+list.tab;
+    $('back-name').textContent=listNames[list.tab];
+  }
+  render();
+  if(tab===previousTab && tab!=='champion')return;
+  const returning=previousTab==='champion' && list.tab===tab && list.opened;
+  window.scrollTo(0,returning?list.scroll:0);
+  if(returning && list.focus?.isConnected)list.focus.focus({preventScroll:true});
+  else if(tab==='champion' && previousTab)$('title').focus({preventScroll:true});
 }
 window.addEventListener('hashchange',event=>{
+  closeTip();
   syncRoute(route(new URL(event.oldURL).hash));
+});
+$('back').addEventListener('click',event=>{
+  if(!list.opened || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+  event.preventDefault();
+  history.back();
 });
 
 let loading=false, lastCheck=0;
@@ -368,7 +528,7 @@ async function loadData(){
     }
     const unchanged=state.data.board?.checked===data.board?.checked && state.data.usage?.checked===data.usage?.checked &&
       JSON.stringify(state.data.failures)===JSON.stringify(data.failures);
-    if(state.data.board?.checked && state.data.board.checked!==data.board?.checked)mineKey=null;
+    if(state.data.board?.checked && state.data.board.checked!==data.board?.checked)mineKey=pageKey=null;
     state.data=data;
     state.catalog=new Map((data.board?.catalog||[]).flatMap(c=>[[c.name,c],[c.key,c]]));
     if(!unchanged)render();
@@ -376,7 +536,7 @@ async function loadData(){
     state.data.failures={board:true,usage:true};render();
   } finally {loading=false;lastCheck=Date.now();}
 }
-let pick=null, pickState='checking', mineKey=null, lastSession='', detectedId=0, detailVersion=0, polling=false, settingOverlay=false;
+let pick=null, pickState='checking', mineKey=null, pageKey=null, lastSession='', detectedId=0, polling=false, settingOverlay=false;
 const pickPhases={
   checking:'클라이언트 확인 중…', idle:'선택창 대기 중', offline:'클라이언트 연결 대기 중',
   other:'아수라장 대기 중', selecting:'챔피언 배정 중', selected:'선택 중',
@@ -410,7 +570,6 @@ function renderPickSummary(){
     else pickImage.removeAttribute('src');
   }
 }
-let requestedDetail=null;
 const autoPick=$('auto-pick'), overlayOn=$('overlay-on'), overlayOff=$('overlay-off'), overlayStatus=$('overlay-status');
 const settingsToggle=$('settings-toggle'), settingsPanel=$('pick-settings');
 function setSettingsOpen(open){
@@ -433,7 +592,7 @@ try {autoPick.checked=localStorage.getItem('mayhem-auto-pick')!=='off';} catch {
 function openPick(){if(pick?.id && route()!=='mine')location.hash='mine';}
 async function championDetails(id) {
   const cached=state.data.board?.champions?.find(c=>c.id===id);
-  if(cached)return cached;
+  if(cached && cached.skills!==undefined)return cached;
   const response=await fetch('/api/champions/'+id);
   if(!response.ok)throw Error('detail');
   return response.json();
@@ -446,55 +605,33 @@ const waitingForPick={
   loading:'게임에 연결하면 챔피언 정보가 표시돼요.',
   unlisted:'선택한 챔피언의 통계를 확인하고 있어요.'
 };
-async function renderMine(force=false) {
+function renderMine() {
   const host=$('my-champion');
   const key=pick?'pick/'+pick.session+'/'+pick.id:'wait/'+pickState;
-  if(!force && mineKey===key)return;
+  if(mineKey===key)return;
   mineKey=key;
+  closeTip();
   if(!pick){
-    host.innerHTML='<div class="mine-wait">'+icon('unpicked')+'<div><h2>챔피언 선택 대기 중</h2><p>'+escape(waitingForPick[pickState]||'챔피언을 선택하면 증강 순위와 캐릭터 빌드가 여기에 떠요.')+'</p></div></div>';
+    host.innerHTML='<div class="mine-wait">'+icon('unpicked')+'<div><h2>챔피언 선택 대기 중</h2><p>'+escape(waitingForPick[pickState]||'챔피언을 선택하면 추천 증강과 빌드가 여기에 떠요.')+'</p></div></div>';
     return;
   }
-  const selected=pick;
-  host.innerHTML='<div class="mine-layout"><header class="mine-banner"><div><span class="context">'+(selected.tier?escape(selected.tier)+'티어':'')+'</span><h2>'+escape(selected.name)+'</h2></div></header><div id="mine-stats" class="mine-stats"><p class="loading" role="status">증강과 아이템을 불러오는 중…</p></div></div>';
-  const body=$('mine-stats');
-  try{
-    const c=await championDetails(selected.id);
-    if(!body.isConnected)return;
-    host.querySelector('.mine-banner').insertAdjacentHTML('afterbegin',im(c.art,'data-fallback="'+escape(c.image)+'"'));
-    renderChampionStats(body,c);
-  }catch{
-    if(!body.isConnected)return;
-    body.innerHTML='<p class="notice">증강과 아이템을 불러오지 못했어요. <button type="button" class="retry">다시 시도</button></p>';
-    body.querySelector('button').onclick=()=>renderMine(true);
-  }
+  loadChampion(host,pick.id,'mine-build');
 }
-async function openChampion(selected) {
-  requestedDetail=selected;
-  const version=++detailVersion;
-  $('detail-art').hidden=true;
-  $('detail-title').textContent=selected.name;
-  $('detail-context').textContent=selected.tier?selected.tier+'티어':'챔피언 상세';
-  $('detail-body').innerHTML='<section class="dialog-section">빌드와 증강을 불러오는 중…</section>';
-  if(!dialog.open) dialog.showModal();
-  try {
-    const data=await championDetails(selected.id);
-    if (dialog.open && version===detailVersion) showDetails(data);
-  } catch {
-    if(dialog.open && version===detailVersion) $('detail-body').innerHTML='<section class="dialog-section">증강과 아이템을 불러오지 못했어요. <button id="detail-retry" class="retry">다시 시도</button></section>';
-  }
+function nameChampionPage({name,image}) {
+  $('title').textContent=name;
+  document.title=name+' 아수라장 빌드';
+  const portrait=$('title-portrait'), src=image?'/image?url='+encodeURIComponent(image):'';
+  portrait.hidden=!src;
+  if(src && portrait.getAttribute('src')!==src)portrait.src=src;
 }
-dialog.addEventListener('close',()=>{
-  if(dialog.open)return;
-  ++detailVersion;requestedDetail=null;
-  if(usageChampionId()){
-    if(history.state?.fromUsage)history.back();
-    else history.replaceState(null,'','#usage');
-  }
-});
-$('detail-body').addEventListener('click',event=>{
-  if(event.target.id==='detail-retry' && requestedDetail)openChampion(requestedDetail);
-});
+function renderChampionPage(id) {
+  const entry=state.data.board?.catalog?.find(c=>c.champion_id===id);
+  if(entry)nameChampionPage({name:entry.name,image:entry.image_url});
+  else if(pageKey!==id)nameChampionPage({name:'챔피언 상세'});
+  if(pageKey===id)return;
+  pageKey=id;
+  loadChampion(championPage,id,'page-build').then(champion=>{if(champion && championId()===id)nameChampionPage(champion);});
+}
 $('pick-open').onclick=openPick;
 autoPick.onchange=()=>{
   try{localStorage.setItem('mayhem-auto-pick',autoPick.checked?'on':'off');}catch{}
@@ -598,7 +735,7 @@ async function pollPick(){
     if(result.id){
       const changed=result.id!==detectedId || (lastSession && result.session && result.session!==lastSession);
       detectedId=result.id;if(result.session)lastSession=result.session;
-      if(changed && autoPick.checked && !usageChampionId() && !dialog.open)openPick();
+      if(changed && autoPick.checked && !championId())openPick();
     }else if(!sameGameLoading){
       detectedId=0;lastSession='';
     }

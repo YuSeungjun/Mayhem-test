@@ -113,6 +113,15 @@ export function shopBuild(build,inventory) {
   });
 }
 
+// Everything the in-game shop panel lists. Other items skip what the core build and boots already show.
+export function shopPanel(value,inventory) {
+  const core=value.builds?.[0], boots=value.boots ?? [];
+  const shown=new Set([...(core?.items ?? []),...boots].map(item=>item.name));
+  return {items:shopBuild(core?.items ?? [],inventory),coreRate:core?.rate ?? null,boots:shopBuild(boots,inventory),
+    others:shopBuild((value.items ?? []).filter(item=>!shown.has(item.name)).slice(0,6),inventory),
+    starter:shopBuild(value.starter?.items ?? [],inventory),starterRate:value.starter?.rate ?? null};
+}
+
 let latest, until=0, pending;
 export async function currentPick() {
   if (Date.now()<until) return latest;

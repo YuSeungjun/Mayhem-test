@@ -1,4 +1,5 @@
 const OP = 'https://op.gg/ko/lol/modes/aram-mayhem';
+import {augmentEffect, augmentPageEffect} from './effects.mjs';
 const FEED = 'https://arammayhem.com/data/v1/latest/';
 const RARITIES = {1: '실버', 4: '골드', 8: '프리즘'};
 
@@ -16,7 +17,7 @@ function pageLists(html) {
   function visit(value) {
     if (!value || typeof value !== 'object') return;
     if (Array.isArray(value) && value[0] && typeof value[0] === 'object' &&
-        !Array.isArray(value[0]) && ('id' in value[0] || 'ids' in value[0])) {
+        !Array.isArray(value[0]) && ('id' in value[0] || 'ids' in value[0] || 'max_rank' in value[0])) {
       lists.push(value);
       return;
     }
@@ -48,6 +49,12 @@ function item(row) {
   return {id:row.id, name:row.name, image:row.image_url};
 }
 
+// Early in a patch, rarely played champions have sections that say there is no data yet.
+function emptySection(html, title) {
+  const inside = '(?:(?!</section>)[\\s\\S])*?';
+  return new RegExp('<section\\b' + inside + '>\\s*' + title + '\\s*<' + inside + '데이터가 존재하지 않습니다').test(html);
+}
+
 function topBoots(html, lists) {
   // Boots and ordinary items use the same table caption and record shape on OP.GG.
   const table = html.match(/>\s*신발\s*<(?:(?!<\/section>)[\s\S])*?<table\b[^>]*>([\s\S]*?)<\/table>/i)?.[1];
@@ -62,6 +69,30 @@ function topBoots(html, lists) {
     .sort((a,b) => b.pick_rate - a.pick_rate || b.play - a.play)
     .filter((row,index,sorted) => sorted.findIndex(other => other.metaItem.id === row.metaItem.id) === index)
     .slice(0,2).map(row => ({...item(row.metaItem), rate:row.pick_rate}));
+}
+
+const byPickRate = (a,b) => b.pick_rate - a.pick_rate || b.play - a.play;
+
+function topStarter(lists) {
+  const rows = lists.find(list => Array.isArray(list[0].metaStarterItems)) ?? [];
+  const best = rows.filter(row => Number.isFinite(row.pick_rate) && Number.isInteger(row.play) && Array.isArray(row.metaStarterItems) &&
+      row.metaStarterItems.length && row.metaStarterItems.every(entry => Array.isArray(entry) && entry[0]?.name && entry[0].image_url))
+    .sort(byPickRate)[0];
+  return best ? {items: best.metaStarterItems.map(([entry,count]) => ({...item(entry), count: Number.isInteger(count) ? count : 1})),
+    rate: best.pick_rate, games: best.play} : null;
+}
+
+// Skill pick rates are fractions on OP.GG, unlike the percentages used for items.
+function skillPlan(lists) {
+  const spells = lists.find(list => 'max_rank' in list[0])?.filter(row => /^[QWER]$/.test(row.key) && row.name && row.image_url)
+    .map(({key,name,image_url}) => ({key, name, image:image_url}));
+  const keys = value => Array.isArray(value) && value.length > 0 && value.every(key => /^[QWER]$/.test(key));
+  const routes = lists.find(list => Array.isArray(list[0].ids) && Array.isArray(list[0].builds)) ?? [];
+  const main = routes.filter(row => keys(row.ids) && Array.isArray(row.builds) && Number.isFinite(row.pick_rate) && Number.isInteger(row.play))
+    .sort(byPickRate)[0];
+  const order = main?.builds.find(build => keys(build?.order))?.order;
+  if (!order || spells?.length !== 4) return null;
+  return {priority:main.ids, order:order.slice(0,18), spells, rate:main.pick_rate * 100, games:main.play};
 }
 
 export async function championSpells(champion, patch) {
@@ -95,30 +126,36 @@ export async function championSpells(champion, patch) {
 export async function championDetails(champion, patch) {
   if (!/^[a-z0-9]+$/i.test(champion.key)) throw new Error('Unknown champion key');
   const path = OP + '/' + champion.key;
-  const [itemsPage, augPage] = await Promise.all([get(path + '/items'), get(path + '/augments')]);
+  // The in-game overlay needs builds and augments, so a skill page outage must not block them.
+  const [itemsPage, augPage, skillsPage] = await Promise.all([get(path + '/items'), get(path + '/augments'),
+    get(path + '/skills').catch(() => '')]);
   for (const page of [itemsPage, augPage]) {
     if (!page.includes(patch + ' 패치')) throw new Error('Patch mismatch');
   }
   const lists = pageLists(itemsPage);
-  const builds = requiredList(lists, row => Array.isArray(row.metaBuildItems))
+  const noBuilds = emptySection(itemsPage, '핵심 빌드');
+  const builds = (noBuilds ? [] : requiredList(lists, row => Array.isArray(row.metaBuildItems)))
     .filter(row => row.metaBuildItems.length === 3 && Number.isFinite(row.pick_rate) && Number.isInteger(row.play))
     .sort((a,b) => b.pick_rate - a.pick_rate).slice(0,3)
     .map(row => ({items: row.metaBuildItems.map(item), rate: row.pick_rate, games: row.play}));
-  if (!builds.length) throw new Error('Missing core builds');
+  if (!noBuilds && !builds.length) throw new Error('Missing core builds');
   // The page returns separate lists for boots and individual purchases. Match by the section heading.
   const itemTable = [...itemsPage.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/g)]
     .map(match => match[1]).filter(table => table.includes('/item/') && table.includes('<strong')).at(-1);
   const firstId = Number(itemTable?.match(/\/item\/(\d+)\.png/)?.[1]);
-  const list = requiredList(lists, row => row.metaItem && row.metaItem.id === firstId);
+  const list = emptySection(itemsPage, '아이템') ? [] : requiredList(lists, row => row.metaItem && row.metaItem.id === firstId);
   const items = list.filter(row => Number.isFinite(row.pick_rate) && Number.isInteger(row.play))
-    .sort((a,b) => b.pick_rate - a.pick_rate).slice(0,5)
+    .sort((a,b) => b.pick_rate - a.pick_rate).slice(0,8)
     .map(row => ({...item(row.metaItem), rate: row.pick_rate, games: row.play}));
   const artKey = new URL(champion.image_url).pathname.split('/').pop().replace(/\.png$/i, '');
   const ranking = rankedAugments(pageLists(augPage));
   const augments = ranking.filter(row => row.tier === 'S');
   return {id: champion.champion_id, tier: champion.tier, name: champion.name, key: champion.key, rank: champion.rank, image: champion.image_url,
     art: 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash/' + encodeURIComponent(artKey) + '_0.jpg',
-    url: path, builds, items, boots:topBoots(itemsPage, lists), augments, ranking};
+    url: path, builds, items, boots:topBoots(itemsPage, lists), starter:topStarter(lists),
+    // null means the source has no skill order yet; undefined means it must be requested again.
+    skills: skillsPage.includes(patch + ' 패치') ? skillPlan(pageLists(skillsPage)) : undefined,
+    augments, ranking};
 }
 
 export async function getBoard() {
@@ -135,7 +172,9 @@ export async function getBoard() {
   }
   const catalog = champions.map(({champion_id, key, name, image_url, tier, rank}) => ({champion_id, key, name, image_url, tier, rank}));
   const augments = rankedAugments(lists);
-  return {patch, url: OP, catalog, augmentNames: [...new Set(augments.map(a=>a.name))], champions: featured, globalAugments: augments.filter(a => a.tier === 'S'), checked: Date.now()};
+  const effects = Object.fromEntries(requiredList(lists, row => 'largeIcon' in row && 'tooltip' in row)
+    .filter(row => row.name && RARITIES[row.rarity]).map(row => [row.name, {rarity:RARITIES[row.rarity], ...augmentEffect(row)}]));
+  return {patch, url: OP, catalog, augmentNames: [...new Set(augments.map(a=>a.name))], champions: featured, globalAugments: augments.filter(a => a.tier === 'S'), effects, checked: Date.now()};
 }
 
 function usageIcons(html) {
@@ -145,6 +184,12 @@ function usageIcons(html) {
     if (path) images.set(link[1], new URL(path.replaceAll('&amp;', '&'), FEED).href);
   }
   return images;
+}
+
+export async function augmentPage(slug) {
+  if (!/^[a-z0-9-]+$/.test(slug)) throw new Error('Unknown augment page');
+  const url = 'https://arammayhem.com/ko-kr/augments/' + slug + '/';
+  return {url, ...augmentPageEffect(await get(url))};
 }
 
 export async function getUsage() {
@@ -158,7 +203,7 @@ export async function getUsage() {
   const simplify = rows => rows.filter(row => typeof row.name?.['ko-KR'] === 'string' && Number.isFinite(row.pickRate) &&
     Number.isInteger(row.pickRateRank)).map(row => ({...(row.championId?{key:row.championId.toLowerCase()}:{}), name: row.name['ko-KR'], rate: row.pickRate,
       rank: row.pickRateRank, change: row.pickRateChange, rarity: row.rarity,
-      ...(row.augmentId && images.has(row.slug) ? {image: images.get(row.slug)} : {})})).sort((a,b) => a.rank-b.rank);
+      ...(row.augmentId ? {slug: row.slug} : {}), ...(row.augmentId && images.has(row.slug) ? {image: images.get(row.slug)} : {})})).sort((a,b) => a.rank-b.rank);
   const championRows = simplify(champions.rows), augmentRows = simplify(augments.rows);
   if (!championRows.length || !augmentRows.length) throw new Error('Missing pick rates');
   return {checked:Date.now(), patch:champions.meta.patch, date:champions.meta.statsDate, previous:champions.meta.comparedTo?.patch,
