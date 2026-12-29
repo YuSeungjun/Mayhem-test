@@ -29,6 +29,9 @@
       <button type="button" id="overlay-on" aria-label="오버레이 켜기" disabled>켜기</button>
       <button type="button" id="overlay-off" aria-label="오버레이 끄기" disabled>끄기</button>
     </div>
+    <button type="button" id="phone-toggle" class="settings-toggle" aria-expanded="false" aria-controls="phone-panel" hidden>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2"/><path d="M10.5 18.5h3"/></svg><span id="phone-toggle-label">핸드폰 연결</span>
+    </button>
     <button type="button" id="settings-toggle" class="settings-toggle" aria-expanded="false" aria-controls="pick-settings">
       <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
         <path d="M10.3 4.8l.2-2.3h3l.2 2.3 2.2.9 1.7-1.5 2.2 2.2-1.5 1.7.9 2.2 2.3.2v3l-2.3.2-.9 2.2 1.5 1.7-2.2 2.2-1.7-1.5-2.2.9-.2 2.3h-3l-.2-2.3-2.2-.9-1.7 1.5-2.2-2.2 1.5-1.7-.9-2.2-2.3-.2v-3l2.3-.2.9-2.2-1.5-1.7 2.2-2.2 1.7 1.5Z"/>
@@ -54,6 +57,19 @@
         </span>
       </div>
     </fieldset>
+  </div>
+  <div id="phone-panel" class="phone-panel" role="group" aria-labelledby="phone-title" hidden>
+    <svg id="phone-qr" role="img" aria-label="핸드폰 연결 QR" shape-rendering="crispEdges" hidden><path/></svg>
+    <div class="phone-copy">
+      <strong id="phone-title">핸드폰으로 픽하기</strong>
+      <p id="phone-status" role="status">확인 중…</p>
+      <p id="phone-warning" hidden>QR을 가진 사람은 내 픽을 바꿀 수 있어요. 방송이나 캡처에 보이지 않게 하세요.</p>
+      <div class="phone-actions">
+        <button type="button" id="phone-power" hidden>켜기</button>
+        <button type="button" id="phone-renew" aria-describedby="phone-renew-help" hidden>새 QR 만들기</button>
+        <small id="phone-renew-help" hidden>연결했던 핸드폰은 모두 끊겨요.</small>
+      </div>
+    </div>
   </div>
 </section>
 <div id="status" role="status"></div><div id="view"><p class="loading">티어 정보를 불러오는 중…</p></div>

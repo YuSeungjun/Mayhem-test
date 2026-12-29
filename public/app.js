@@ -572,19 +572,29 @@ function renderPickSummary(){
 }
 const autoPick=$('auto-pick'), overlayOn=$('overlay-on'), overlayOff=$('overlay-off'), overlayStatus=$('overlay-status');
 const settingsToggle=$('settings-toggle'), settingsPanel=$('pick-settings');
-function setSettingsOpen(open){
-  settingsToggle.setAttribute('aria-expanded',String(open));
-  settingsPanel.hidden=!open;
+const phoneToggle=$('phone-toggle'), phonePanel=$('phone-panel');
+const stripPanels=[[settingsToggle,settingsPanel],[phoneToggle,phonePanel]];
+function showStripPanel(open){
+  for(const [toggle,panel] of stripPanels){
+    toggle.setAttribute('aria-expanded',String(panel===open));
+    panel.hidden=panel!==open;
+  }
 }
 settingsToggle.onclick=event=>{
   const open=settingsPanel.hidden;
-  setSettingsOpen(open);
+  showStripPanel(open?settingsPanel:null);
   if(open && event.detail===0)autoPick.focus();
 };
+phoneToggle.onclick=()=>{
+  const open=phonePanel.hidden;
+  showStripPanel(open?phonePanel:null);
+  if(open)void loadPhone();
+};
 settingsToggle.closest('.follow-strip').addEventListener('keydown',event=>{
-  if(event.key==='Escape' && !settingsPanel.hidden){
-    setSettingsOpen(false);
-    settingsToggle.focus();
+  const opened=stripPanels.find(([,panel])=>!panel.hidden);
+  if(event.key==='Escape' && opened){
+    showStripPanel(null);
+    opened[0].focus();
   }
 });
 let overlayState=null, overlayRevision=0;
@@ -717,6 +727,64 @@ async function loadSpellSettings(){
     if(!spellState)showSpellSettings(null,'로컬 앱 연결 대기 중');
   }
 }
+const phonePower=$('phone-power'), phoneRenew=$('phone-renew'), phoneQr=$('phone-qr'), phoneMessage=$('phone-status');
+let phoneState=null,savingPhone=false,phoneRevision=0;
+function phoneProgress({enabled,phones,alerts,linked,client}){
+  if(!enabled)return '밖에서도 핸드폰 데이터로 매칭을 수락하고 챔피언과 스펠을 바꿀 수 있어요. 아수라장에서만 돼요.';
+  if(phones)return '핸드폰 '+phones+'대가 연결됐어요.'+(alerts?' 매칭 알림도 켜져 있어요.':'');
+  if(client==='playing')return '게임 중이라 연결을 쉬고 있어요. 게임이 끝나면 다시 연결돼요.';
+  if(client==='offline')return '핸드폰 카메라로 QR을 찍어 두세요. 롤을 켜면 연결돼요.';
+  if(!linked)return '인터넷으로 연결하는 중…';
+  return '핸드폰 카메라로 QR을 찍으세요. 한 번 연결하면 다음부터는 핸드폰에서 그 화면만 열면 돼요.';
+}
+function showPhoneLink(remote){
+  phoneToggle.hidden=!remote?.available;
+  const linked=remote?.phones>0;
+  phoneToggle.toggleAttribute('data-linked',linked);
+  const label=linked?'핸드폰 연결됨':'핸드폰 연결';
+  if($('phone-toggle-label').textContent!==label)$('phone-toggle-label').textContent=label;
+}
+function showPhone(value,warning=''){
+  phoneState=value;
+  const on=Boolean(value?.enabled);
+  phonePower.hidden=!value;
+  phonePower.textContent=on?'끄기':'켜기';
+  phonePower.toggleAttribute('data-main',!on);
+  for(const element of [phoneRenew,$('phone-renew-help'),$('phone-warning')])element.hidden=!on;
+  for(const button of [phonePower,phoneRenew])button.setAttribute('aria-busy',String(savingPhone));
+  phoneQr.toggleAttribute('hidden',!value?.qr);
+  const path=value?.qr?.path ?? '';
+  if(phoneQr.firstElementChild.getAttribute('d')!==path){
+    if(path)phoneQr.setAttribute('viewBox','0 0 '+value.qr.size+' '+value.qr.size);
+    phoneQr.firstElementChild.setAttribute('d',path);
+  }
+  const message=warning || (value?phoneProgress(value):'로컬 앱 연결 대기 중');
+  if(phoneMessage.textContent!==message)phoneMessage.textContent=message;
+  if(value)showPhoneLink(value);
+}
+async function loadPhone(){
+  const ticket=phoneRevision;
+  let value=null;
+  try{
+    const response=await fetch('/api/remote',{cache:'no-store'});
+    if(response.ok)value=await response.json();
+  }catch{}
+  if(ticket===phoneRevision && !savingPhone)showPhone(value);
+}
+async function changePhone(change){
+  if(savingPhone)return;
+  let warning='';
+  ++phoneRevision;savingPhone=true;showPhone(phoneState);
+  try{
+    const response=await fetch('/api/remote?change='+change,{method:'POST',headers:{'X-Mayhem-Setting':'1'}});
+    if(!response.ok)throw Error('remote');
+    phoneState=await response.json();
+  }catch{warning='바꾸지 못했어요. 다시 눌러 주세요.';}
+  finally{++phoneRevision;savingPhone=false;showPhone(phoneState,warning);}
+}
+phonePower.onclick=()=>changePhone(phoneState?.enabled?'off':'on');
+phoneRenew.onclick=()=>changePhone('renew');
+window.setInterval(()=>{if(!phonePanel.hidden && !document.hidden)void loadPhone();},2000);
 async function pollPick(){
   if(polling)return;
   polling=true;
@@ -728,6 +796,7 @@ async function pollPick(){
     const result=await r.json();
     if(!savingSpells && spellTicket===spellRevision)receiveSpellSettings(result.spellSetup || null);
     if(!settingOverlay && revision===overlayRevision){overlayState=result;showOverlayStatus();}
+    showPhoneLink(result.remote);
     pickState=result.state;
     const sameGameLoading=result.state==='loading' && pick?.session && pick.session===result.session;
     pick=result.id?result:sameGameLoading?pick:null;

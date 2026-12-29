@@ -9,8 +9,9 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {getBoard, getUsage, championDetails, championSpells, augmentPage} from './sources.mjs';
 import {addsDetail} from './effects.mjs';
-import {currentPick, readSpellSelection, shopPanel} from './league-client.mjs';
-import {createSpellSetup} from './spell-setup.mjs';
+import {currentPick, readDraft, readSpellSelection, sendDraftCommand, shopPanel} from './league-client.mjs';
+import {createSpellSetup, spellIds} from './spell-setup.mjs';
+import {createRemote, phoneState} from './remote.mjs';
 import {windowsDownload, installerName} from './download.mjs';
 import {createUpdater, serveUpdate} from './updates.mjs';
 
@@ -137,13 +138,10 @@ async function activeChampion(includeInventory=false) {
     : {state:'unlisted',session:pick.session};
 }
 
-let savedSpells;
+const savedSpells=JSON.parse((await readFile(path.join(root,'public','index.html'),'utf8'))
+  .match(/<script type="application\/json" id="spell-snapshot">([\s\S]*?)<\/script>/)?.[1] || '{}');
 async function spellBuild(board,entry){
   try{return await details(board,entry,true);}catch(error){
-    if(!savedSpells){
-      const html=await readFile(path.join(root,'public','index.html'),'utf8');
-      savedSpells=JSON.parse(html.match(/<script type="application\/json" id="spell-snapshot">([\s\S]*?)<\/script>/)?.[1] || '{}');
-    }
     const pairs=savedSpells.pairs?.[entry.champion_id];
     if(savedSpells.patch!==board.patch || !pairs)throw error;
     return {id:entry.champion_id,savedPatch:board.patch,
@@ -155,6 +153,30 @@ const spellSetup=await createSpellSetup({directory:dir,readSelection:readSpellSe
   const board=snapshots.board, entry=board?.catalog?.find(c=>c.champion_id===id);
   return entry ? (await spellBuild(board,entry)).pairs[0] : null;
 }});
+
+const spellChoices=Object.entries(savedSpells.images ?? {}).flatMap(([name,image])=>{
+  const id=spellIds.get(image.split('/').pop().replace('.png',''));
+  return id ? [{id,name,image}] : [];
+});
+const phonePairs=new Map();
+// The phone shows the draft at once. Recommended spells join it when their lookup finishes.
+function recommendedPairs(id){
+  const board=snapshots.board, entry=board?.catalog?.find(c=>c.champion_id===id);
+  if(!entry)return [];
+  const key=board.patch+'/'+id;
+  if(!phonePairs.has(key)){
+    phonePairs.set(key,[]);
+    spellBuild(board,entry).then(value=>phonePairs.set(key,value.pairs),()=>setTimeout(()=>phonePairs.delete(key),60000).unref());
+  }
+  return phonePairs.get(key);
+}
+const remote=await createRemote({directory:dir,readDraft,
+  command:request=>sendDraftCommand(request,{allowedSpells:new Set(spellIds.values()),beforeSpells:spellSetup.keepManual}),
+  describe:draft=>{
+    if(draft.state==='select')void sync('board');
+    return phoneState(draft,{catalog:snapshots.board?.catalog,choices:spellChoices,
+      pairs:draft.champion?recommendedPairs(draft.champion):[],flashKey:spellSetup.status().flashKey});
+  }});
 
 let overlayEnabled=true, overlayProcess=null, overlayError='', nextLaunch=0;
 let shuttingDown=false;
@@ -226,6 +248,7 @@ const updater=createUpdater({directory:dir,install:async file=>{
     if(stoppedOverlay)await launchOverlay(true);
     throw error;
   }
+  remote.stop();
   server.close();
   process.exit(0);
 }});
@@ -249,6 +272,16 @@ const server = http.createServer(async (req,res) => {
       const result=await spellSetup.configure(enabled==='1',opening?undefined:key);
       if(!shuttingDown)void spellSetup.tick();
       return send(200,'application/json',JSON.stringify(result));
+    }
+    if(url.pathname==='/api/remote'){
+      if(req.method==='GET')return send(200,'application/json',JSON.stringify(remote.status()));
+      if(req.method!=='POST' || req.headers.origin!==origin || req.headers['sec-fetch-site']!=='same-origin' ||
+          req.headers['x-mayhem-setting']!=='1')return send(403,'text/plain','Forbidden');
+      const change=url.searchParams.get('change');
+      if(!['on','off','renew'].includes(change))return send(400,'text/plain','Invalid setting');
+      await remote.configure(change!=='off',change==='renew');
+      if(!shuttingDown)void remote.tick();
+      return send(200,'application/json',JSON.stringify(remote.status()));
     }
     if(url.pathname==='/api/update' || url.pathname.startsWith('/api/update/')){
       if(process.platform!=='win32')return send(404,'application/json','{}');
@@ -282,7 +315,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/pick') {
       const pick=await activeChampion();
       if (pick.state==='playing') launchOverlay();
-      return send(200,'application/json; charset=utf-8',JSON.stringify({...pick,...overlayState(),spellSetup:spellSetup.status()}));
+      return send(200,'application/json; charset=utf-8',JSON.stringify({...pick,...overlayState(),spellSetup:spellSetup.status(),remote:remote.summary()}));
     }
     if (url.pathname === '/api/overlay/cards' || url.pathname === '/api/overlay/shop') {
       if (!overlayEnabled) return send(200,'application/json','{"active":false}');
@@ -345,5 +378,6 @@ server.on('error', async error => {
 });
 server.listen(port,'127.0.0.1',()=>{
   setInterval(()=>{if(!shuttingDown)void spellSetup.tick();},1800).unref();
+  setInterval(()=>{if(!shuttingDown)void remote.tick();},1000).unref();
   openBrowser();
 });

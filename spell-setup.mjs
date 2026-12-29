@@ -2,7 +2,7 @@ import path from 'node:path';
 import {readFile, rename, writeFile} from 'node:fs/promises';
 
 // Match OP.GG's icon keys to Riot's spell IDs independently of the display language.
-const spellIds = new Map(Object.entries({
+export const spellIds = new Map(Object.entries({
   SummonerFlash: 4, SummonerSnowball: 32, SummonerHaste: 6, SummonerDot: 14,
   SummonerHeal: 7, SummonerMana: 13, SummonerBarrier: 21, SummonerBoost: 1
 }));
@@ -85,6 +85,19 @@ export async function createSpellSetup({directory, readSelection, recommend, now
     await queueWrite(() => save(settings));
   }
 
+  // A pair chosen on the phone counts as manual, just like an edit in the client. Raising the revision stops a lookup in progress.
+  async function keepManual(session, id) {
+    ++revision;
+    selection = null;
+    handled = {key: session + '/' + id, phase: 'manual', loadout: '', ids: null};
+    if (enabled) {
+      phase = 'manual';
+      loadout = '';
+    }
+    // The choice already holds in memory, so a failed save must not stop the spells from changing.
+    await queueWrite(() => save({enabled, flashKey, handled})).catch(error => console.error('spell setup',error.message));
+  }
+
   async function tick() {
     if (!enabled || busy || pendingSettings) return;
     const version = revision;
@@ -162,5 +175,5 @@ export async function createSpellSetup({directory, readSelection, recommend, now
       busy = false;
     }
   }
-  return {status, configure, tick};
+  return {status, configure, tick, keepManual};
 }

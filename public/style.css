@@ -92,10 +92,23 @@ body[data-tab=mine] .pick-label { display: none }
 #pick-open { display: inline-flex; align-items: center; gap: 2px; min-height: 26px; padding: 0; color: var(--accent); font-size: 13px; font-weight: 650 }
 #pick-open:hover, .source { text-decoration: underline; text-underline-offset: 3px }
 .source { color: var(--accent); padding: 0 }
-.settings-toggle { grid-column: 2; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-weight: 650 }
+.settings-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-weight: 650 }
+#settings-toggle { grid-column: 2 }
+#phone-toggle[data-linked] { color: var(--a) }
 .settings-toggle:hover { color: var(--ink); background: var(--hover) }
 .settings-toggle[aria-expanded=true] { color: var(--accent); border-color: var(--control-edge); background: var(--surface) }
 .pick-settings { flex: 1 0 100%; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.8fr); align-items: center; gap: clamp(16px,3vw,40px); padding: 12px clamp(14px,2vw,24px); background: var(--deep); border: 1px solid var(--line); border-radius: 6px }
+.phone-panel { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 16px clamp(16px,3vw,32px); padding: 16px clamp(14px,2vw,24px); background: var(--deep); border: 1px solid var(--line); border-radius: 6px }
+#phone-qr { flex: none; width: 184px; height: 184px; border-radius: 4px; background: #fff; fill: #000 }
+.phone-copy { flex: 1 1 260px; display: grid; gap: 6px; max-width: 640px }
+.phone-copy p { margin: 0 }
+#phone-warning { color: var(--gold) }
+.phone-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px }
+.phone-actions button { min-height: 38px; padding: 5px 14px; border: 1px solid var(--line); border-radius: 4px; font-size: 14px; font-weight: 650 }
+.phone-actions button:hover { background: var(--hover) }
+.phone-actions button[data-main] { background: var(--accent); border-color: var(--accent); color: var(--deep) }
+.phone-actions button[aria-busy=true] { opacity: .5; cursor: default }
+.phone-actions small { color: var(--muted); font-size: 12px }
 .pref-toggle { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 44px; cursor: pointer }
 .pref-toggle strong, .pref-toggle small { display: block }
 .pref-toggle strong { color: var(--ink); font-size: 14px }
@@ -406,7 +419,8 @@ footer a { color: var(--accent) }
   .pick-portrait { width: 62px }
   #pick-open { min-height: 30px }
   .settings-toggle { min-height: 44px }
-  .pick-settings { flex-basis: auto }
+  .pick-settings, .phone-panel { flex-basis: auto }
+  .phone-actions button { min-height: 44px }
   .spell-settings { grid-template-columns: 1fr; gap: 6px }
   .flash-option { justify-content: space-between }
   .flash-keys span { min-width: 44px; min-height: 40px }

@@ -203,3 +203,29 @@ test('waits for valid data, retries failures and reconciles a PATCH whose respon
   assert.equal(app.status().phase,'applied');
   assert.deepEqual(game.writes,[[4,32]]);
 });
+
+test('keeps a pair chosen on the phone, even when it arrives during the recommendation lookup',async t=>{
+  const {options,game}=await fixture(t);
+  let ready,release;
+  const started=new Promise(resolve=>{ready=resolve;});
+  const pair=new Promise(resolve=>{release=resolve;});
+  const app=await createSpellSetup({...options,recommend:()=>{ready();return pair;}});
+  const pending=app.tick();
+  await started;
+  await app.keepManual('11',9);
+  game.spells=[21,4];
+  release([mark,flash]);
+  await pending;
+  await app.tick();
+  assert.deepEqual(game.writes,[]);
+  assert.equal(app.status().phase,'manual');
+  const restarted=await createSpellSetup(options);
+  await restarted.tick();
+  assert.deepEqual(game.writes,[]);
+  game.id=37;
+  await restarted.tick();
+  assert.deepEqual(game.writes,[[6,4]]);
+  await restarted.configure(false,'F');
+  await restarted.keepManual('11',37);
+  assert.equal(restarted.status().phase,'off');
+});
