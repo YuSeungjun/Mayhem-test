@@ -277,8 +277,9 @@ async function setAlerts(on) {
   } catch { say('알림 설정을 바꾸지 못했어요. 다시 눌러 주세요.'); }
   finally { alertsBusy = false; render(); }
 }
+const row = (name,title,detail,button = '') => '<section class="row ' + name + '"><div><h2>' + title + '</h2>' + (detail && '<p class="hint">' + detail + '</p>') + '</div>' + button + '</section>';
 function alertsPanel() {
-  const panel = (title,detail,button = '') => '<section class="alerts"><div><h2>' + title + '</h2>' + (detail && '<p class="hint">' + detail + '</p>') + '</div>' + button + '</section>';
+  const panel = (...parts) => row('alerts',...parts);
   const button = (action,label,off = false) => '<button type="button" class="button' + (action === 'alerts-off' ? '' : ' main') + '" data-key="alerts" data-do="' + action + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
   if (guided) return panel('잠금화면 알림','화면을 꺼 두어도 알려 줘요.',button('alerts-guide','알림 켜기'));
   if (!alertsPossible) return panel('잠금화면 알림',apple ? 'iOS 16.4 이상에서 받을 수 있어요. 아이폰을 업데이트해 주세요.' : '이 브라우저에서는 받을 수 없어요. 이 화면을 켜 두세요.');
@@ -288,17 +289,116 @@ function alertsPanel() {
   return panel('잠금화면 알림',ready() ? '화면을 꺼 두어도 알려 줘요.' : state?.state === 'playing' ? '게임이 끝나면 켤 수 있어요.' : 'PC와 연결되면 켤 수 있어요.',button('alerts-on','알림 켜기',alertsWait() || !ready()));
 }
 // copied: null before the button is pressed, false when the browser refused. Then the address is shown to copy by hand.
-let guiding = false, copied = null;
+let copied = null;
 const pageAddress = () => location.origin + '/#' + secret;
 function guideView() {
   const steps = safari ? ['아래에서 연결 주소를 복사하세요.','공유 버튼을 누르고 <b>홈 화면에 추가</b>를 고르세요. 공유 버튼이 안 보이면 오른쪽 아래 점 세 개(⋯) 안에 있어요.',
-    '홈 화면에 생긴 <b>짭줴줴야</b> 아이콘으로 열고 <b>알림 켜기</b>를 누르세요. 연결 주소를 물으면 붙여넣으세요.'] :
+    '홈 화면에 생긴 <b>짭줴줴야</b> 아이콘으로 열고 <b>알림 켜기</b>를 누르세요. 연결 주소를 물으면 붙여넣거나 PC 화면의 QR을 찍으세요.'] :
     ['아래에서 연결 주소를 복사하세요.','<b>Safari</b>를 열고 주소창에 붙여넣으세요.','Safari 화면에서 <b>알림 켜기</b>를 누르고 이어서 따라 하세요.'];
-  return '<div class="sheet-head"><h2 id="sheet-title">아이폰에서 알림 켜기</h2><button type="button" data-do="close">닫기</button></div>' +
+  return sheetHead('아이폰에서 알림 켜기') +
     '<p class="hint">아이폰은 홈 화면에 추가한 아이콘에서만 알림을 켤 수 있어요.</p><ol class="steps">' + steps.map(step => '<li>' + step + '</li>').join('') + '</ol>' +
     (copied === false ? '<label for="address">복사하지 못했어요. 아래 주소를 길게 눌러 복사하세요.</label><input id="address" readonly value="' + escape(pageAddress()) + '">' :
       '<button type="button" class="button main" data-key="copy" data-do="copy">' + (copied ? '복사했어요' : '연결 주소 복사') + '</button>');
 }
+
+// ---- Scanning the PC's QR ---------------------------------------------------------------------------------------
+// iPhones never hand a scanned address to a Home Screen icon, so the page reads the QR itself. The picture stays on the phone.
+const canScan = Boolean(navigator.mediaDevices?.getUserMedia);
+// The three squares sit where the corner squares of the PC's QR fall when it fills 72% of the picture.
+const marks = '<svg class="marks" viewBox="0 0 100 100" aria-hidden="true">' + [[14,14],[72.4,14],[14,72.4]].map(([x,y]) =>
+  '<rect x="' + x + '" y="' + y + '" width="13.6" height="13.6"/><rect class="core" x="' + (x + 3.9) + '" y="' + (y + 3.9) + '" width="5.8" height="5.8"/>').join('') + '</svg>';
+const scanIcon = '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2z"/><path class="core" d="M14 14h3v3h-3z"/></svg>';
+let scanning = null;
+// Some iPhones show only black in the page's camera. A photo is taken by the phone's own camera instead.
+function scanView() {
+  return sheetHead('QR 찍기') + '<div class="finder"><video playsinline muted></video>' + marks + '</div><p class="note" role="status"></p>' +
+    '<label class="button photo">사진으로 찍기<input type="file" accept="image/*" capture="environment"></label>';
+}
+function note(text) {
+  const line = sheet.querySelector('.note');
+  if (line && line.textContent !== text) line.textContent = text;
+}
+function stopCamera() {
+  const own = scanning;
+  scanning = null;
+  clearTimeout(own?.next);
+  clearTimeout(own?.slow);
+  for (const track of own?.stream?.getTracks() ?? []) track.stop();
+}
+async function startCamera() {
+  stopCamera();
+  const own = scanning = {}, video = sheet.querySelector('video'), reader = import('/qr-read.mjs').catch(() => null);
+  note('카메라를 켜는 중…');
+  own.slow = setTimeout(() => note('화면이 검거나 잘 안 읽히면 사진으로 찍어 보세요.'),8000);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}}});
+    // Closed while the phone was still asking for permission.
+    if (scanning !== own) { for (const track of stream.getTracks()) track.stop(); return; }
+    own.stream = stream;
+    video.srcObject = stream;
+    await video.play();
+  } catch (error) {
+    if (scanning !== own) return;
+    stopCamera();
+    return note(error.name === 'NotAllowedError' ? '카메라를 쓸 수 없게 되어 있어요. 사진으로 찍거나, 핸드폰 설정에서 카메라를 허용하고 다시 여세요.' : '카메라를 켜지 못했어요. 사진으로 찍어 주세요.');
+  }
+  const read = (await reader)?.readQr;
+  if (scanning !== own) return;
+  if (!read) { stopCamera(); return note('인터넷 연결을 확인하고 다시 눌러 주세요.'); }
+  note('PC의 핸드폰 연결 창에 나온 QR을\n네모 세 개에 맞추세요.');
+  const canvas = document.createElement('canvas');
+  const look = () => {
+    if (scanning !== own) return;
+    const side = Math.min(video.videoWidth,video.videoHeight);
+    if (side && scanned(pixels(canvas,read,video,(video.videoWidth - side) / 2,(video.videoHeight - side) / 2,side,side,720),canvas)) return;
+    own.next = setTimeout(look,120);
+  };
+  look();
+}
+// Returns the text of the QR in the given part of a picture, or null when there is none.
+function pixels(canvas, read, source, x, y, width, height, most, effort) {
+  const scale = Math.min(1,most / Math.max(width,height)), brush = canvas.getContext('2d',{willReadFrequently:true});
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  brush.drawImage(source,x,y,width,height,0,0,canvas.width,canvas.height);
+  try { return read(brush.getImageData(0,0,canvas.width,canvas.height),effort); } catch { return null; }
+}
+function scanned(text, canvas) {
+  if (text === null) return false;
+  const next = text.startsWith(location.origin + '/#') ? secretFrom(text) : null;
+  if (!next) { note('짭줴줴야 QR이 아니에요.\nPC의 핸드폰 연결 창에 나온 QR을 찍으세요.'); return false; }
+  // The camera goes off first, because iPhones lose it when the address changes. The picture just read stays in its place.
+  stopCamera();
+  const finder = sheet.querySelector('.finder');
+  finder.querySelector('video').replaceWith(canvas);
+  finder.dataset.found = '';
+  note('QR을 읽었어요.');
+  navigator.vibrate?.(60);
+  setTimeout(() => { if (finder.isConnected && shows === 'scan') sheet.close(); },600);
+  pairWith(next);
+  return true;
+}
+async function readPhoto(file) {
+  stopCamera();
+  note('사진을 읽는 중…');
+  const read = (await import('/qr-read.mjs').catch(() => null))?.readQr;
+  if (!read) return note('인터넷 연결을 확인하고 다시 눌러 주세요.');
+  let text = null;
+  const canvas = document.createElement('canvas');
+  try {
+    const picture = await createImageBitmap(file);
+    text = pixels(canvas,read,picture,0,0,picture.width,picture.height,1600,{effort:Infinity,timeLimit:3000});
+  } catch { /* Not a picture this browser can open. */ }
+  if (text === null) note('사진에서 QR을 찾지 못했어요.\nQR이 크고 또렷하게 나오게 다시 찍어 주세요.');
+  else scanned(text,canvas);
+}
+sheet.addEventListener('close',stopCamera);
+document.addEventListener('visibilitychange',() => {
+  if (document.hidden) stopCamera();
+  else if (sheet.open && shows === 'scan' && !sheet.querySelector('[data-found]')) void startCamera();
+});
+document.addEventListener('change',event => { if (event.target.type === 'file' && event.target.files[0]) { void readPhoto(event.target.files[0]); event.target.value = ''; } });
+document.addEventListener('cancel',event => { if (event.target.type === 'file' && sheet.open) void startCamera(); },true);
 
 // ---- Screens ----------------------------------------------------------------------------------------------------
 const portrait = champion => '<span class="portrait" aria-hidden="true">' + escape(champion.name[0]) + (champion.image ? '<img src="' + escape(champion.image) + '" alt="">' : '') + '</span>';
@@ -340,13 +440,14 @@ function selectView() {
 const status = (ring,title,detail = '',buttons = '') => '<section class="status" data-ring="' + ring + '"><div class="ring" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="57"/><circle class="arc" cx="60" cy="60" r="57" pathLength="100"/></svg>' +
   (ring === 'done' ? '<svg class="tick" viewBox="0 0 48 48"><path d="m10 25 10 10 19-22"/></svg>' : '<img src="/icon-192.png" alt="">') + '</div><h1>' + title + '</h1>' + (detail && '<p>' + detail + '</p>') + '</section>' + buttons;
 
-const codeForm = label => '<form id="pair"><label for="code">' + label + '</label><div><input id="code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" required>' +
-  '<button class="button main">연결</button></div></form>';
+const pairing = (title,detail,label) => (canScan ? row('scan',title,detail,'<button type="button" class="button main" data-key="scan" data-do="scan">' + scanIcon + 'QR 찍기</button>') : '') +
+  '<form id="pair"><label for="code">' + label + '</label><div><input id="code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" required>' +
+  '<button class="button' + (canScan ? '' : ' main') + '">연결</button></div></form>';
 
 function screen() {
   if (!secret) {
-    return message('PC와 연결하세요','<ol><li>PC에서 짭줴줴야를 열고 <b>핸드폰 연결</b>을 켜세요.</li><li>화면에 나온 QR을 핸드폰 카메라로 찍으세요.</li></ol>') +
-      codeForm('연결 주소가 있다면');
+    return message('PC와 연결하세요','<ol><li>PC에서 짭줴줴야를 열고 <b>핸드폰 연결</b>을 켜세요.</li><li>' + (canScan ? '화면에 나온 QR을 아래 <b>QR 찍기</b>로 찍으세요.' : '화면에 나온 QR을 핸드폰 카메라로 찍으세요.') + '</li></ol>') +
+      pairing('PC 화면의 QR로 연결','','연결 주소가 있다면');
   }
   if (replaced) {
     return message('다른 화면에서 쓰고 있어요','<p>핸드폰 화면은 한 번에 3개까지 연결돼요. 나중에 연 화면이 먼저예요.</p>',
@@ -358,7 +459,8 @@ function screen() {
   if (!line.pc) {
     return message('PC를 기다리고 있어요','<p>아래를 확인해 주세요. 준비되면 자동으로 연결돼요.</p>',
       '<ul><li>PC가 켜져 있고 절전 상태가 아닌지</li><li>롤과 짭줴줴야가 실행 중인지</li><li>PC에서 핸드폰 연결이 켜져 있는지</li></ul>',
-      '<p>게임 중에는 연결을 쉬어요. PC에서 새 QR을 만들었다면 다시 찍어 주세요.</p>') + codeForm('새 연결 주소가 있다면') + alertsPanel();
+      '<p>게임 중에는 연결을 쉬어요.' + (canScan ? '' : ' PC에서 새 QR을 만들었다면 다시 찍어 주세요.') + '</p>') +
+      pairing('새 QR을 만들었다면','찍으면 바로 연결돼요.','새 연결 주소가 있다면') + alertsPanel();
   }
   if (!line.epoch || !state) return status('search','연결하는 중…');
   if (phase === 'ready') {
@@ -386,13 +488,24 @@ function loadoutBar() {
     answerButton(request,'decline','거절') + answerButton(request,'accept','수락',true) + '</div></div>' : '') + '<div class="mine-bar">' + mine + '</div>';
 }
 let slot = 0;
-function sheetView() {
+function spellView() {
   const {spells, choices, pairs} = state;
-  return '<div class="sheet-head"><h2 id="sheet-title">스펠 바꾸기</h2><button type="button" data-do="close">닫기</button></div>' +
+  return sheetHead('스펠 바꾸기') +
     (pairs.length ? '<section class="pairs"><h3>' + escape(state.champion.name) + ' 추천 조합</h3>' + pairs.map(pair => '<button type="button" class="pair" data-pair="' + pair.join() + '" aria-pressed="' + (pair.join() === spells.join()) + '">' + pair.map(id => spellImage(spellOf(id))).join('') +
       '<span>' + pair.map((id,i) => 'DF'[i] + ' ' + escape(spellOf(id)?.name)).join(', ') + '</span>' + (pair.join() === spells.join() ? '<span class="mine">사용 중</span>' : '') + '</button>').join('') + '</section>' : '') +
     '<section><h3>하나씩 고르기</h3><div class="keys" role="group" aria-label="바꿀 자리">' + ['D','F'].map((key,i) => '<button type="button" data-key="tab-' + key + '" data-tab="' + i + '" aria-pressed="' + (slot === i) + '"><b>' + key + '</b>' + escape(spellOf(spells[i])?.name ?? '') + '</button>').join('') + '</div>' +
     '<ul role="list" class="spells">' + choices.map(spell => '<li><button type="button" class="spell" data-key="spell-' + spell.id + '" data-spell="' + spell.id + '" aria-pressed="' + (spells[slot] === spell.id) + '">' + spellImage(spell) + escape(spell.name) + '</button></li>').join('') + '</ul></section>';
+}
+
+// The sheet at the bottom shows one of these at a time.
+const sheets = {spells:spellView,guide:guideView,scan:scanView};
+let shows = 'spells';
+const sheetHead = title => '<div class="sheet-head"><h2 id="sheet-title">' + title + '</h2><button type="button" data-do="close">닫기</button></div>';
+function openSheet(kind) {
+  shows = kind;
+  drawn.delete(sheet);
+  draw(sheet,sheets[kind]());
+  sheet.showModal();
 }
 
 // Replacing only what changed keeps images and focus steady while updates arrive.
@@ -415,8 +528,8 @@ function render() {
   const selecting = connected && state?.state === 'select', equipped = selecting && state.champion;
   loadout.hidden = !selecting;
   if (selecting) draw(loadout,loadoutBar());
-  // The alert guide steps aside for a found match.
-  if (sheet.open) { if (guiding ? !['ready','loading','select'].includes(state?.state) : equipped) draw(sheet,guiding ? guideView() : sheetView()); else sheet.close(); }
+  // The guide and the camera step aside for a found match.
+  if (sheet.open) { if (shows === 'spells' ? equipped : !['ready','loading','select'].includes(state?.state)) draw(sheet,sheets[shows]()); else sheet.close(); }
   document.title = state?.state === 'ready' && state.response === 'None' ? '매칭이 잡혔어요' : '짭줴줴야 리모컨';
   tickClock();
   keepAwake();
@@ -440,6 +553,8 @@ function setSpells(pair) {
   if (pair.join() !== state.spells.join()) void act('spells',{type:'spells',champion:state.champion.id,spells:pair});
 }
 document.addEventListener('click',async event => {
+  // The phone's own camera cannot open while this page holds it.
+  if (event.target.type === 'file') return stopCamera();
   if (event.target === sheet) {
     // Only the darkened area outside closes it, not the gaps between its own buttons.
     const box = sheet.getBoundingClientRect();
@@ -452,7 +567,8 @@ document.addEventListener('click',async event => {
   if (action === 'accept' || action === 'decline') return act(action,{type:action});
   if (action === 'close') return sheet.close();
   if (action === 'alerts-on' || action === 'alerts-off') return setAlerts(action === 'alerts-on');
-  if (action === 'alerts-guide') { guiding = true; copied = null; draw(sheet,guideView()); sheet.showModal(); return; }
+  if (action === 'alerts-guide') { copied = null; return openSheet('guide'); }
+  if (action === 'scan') { openSheet('scan'); return startCamera(); }
   if (action === 'reconnect') return connect();
   if (action === 'copy') {
     try { await navigator.clipboard.writeText(pageAddress()); copied = true; } catch { copied = false; }
@@ -460,8 +576,8 @@ document.addEventListener('click',async event => {
   }
   if (champion) return Number(champion) === state.champion?.id && !state.open ? undefined : act(button.dataset.key,{type:'champion',id:Number(champion)});
   if (swap) return act(button.dataset.key,{type:'swap',id:Number(swap),champion:state.swaps.find(other => other.id === Number(swap))?.champion.id,answer});
-  if (chosen) { guiding = false; slot = Number(chosen); draw(sheet,sheetView()); sheet.showModal(); return; }
-  if (tab) { slot = Number(tab); return draw(sheet,sheetView()); }
+  if (chosen) { slot = Number(chosen); return openSheet('spells'); }
+  if (tab) { slot = Number(tab); return draw(sheet,spellView()); }
   if (pair) return setSpells(pair.split(',').map(Number));
   if (spell) {
     const next = [...state.spells], id = Number(spell);

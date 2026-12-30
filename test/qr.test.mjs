@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {qrImage,qrModules} from '../qr.mjs';
+import {readQr} from '../relay/public/qr-read.mjs';
 
 const address='https://mayhem-remote.example.workers.dev/#abcdefghijklmnopqrstuv';
 
@@ -23,4 +24,17 @@ test('keeps a quiet border and refuses an address that does not fit',()=>{
   assert.match(path,/^M4 4h1v1h-1z/);
   assert.doesNotThrow(()=>qrImage('a'.repeat(106)));
   assert.throws(()=>qrImage('a'.repeat(107)));
+});
+
+test('the phone page reads the code this app draws',()=>{
+  // Six camera pixels per square, inside the white border the PC shows.
+  const picture=text=>{
+    const grid=qrModules(text), side=(grid.length+8)*6, data=new Uint8ClampedArray(side*side*4).fill(255);
+    for(let y=0;y<side;y++)for(let x=0;x<side;x++)if(grid[Math.floor(y/6)-4]?.[Math.floor(x/6)-4])data.fill(0,(y*side+x)*4,(y*side+x)*4+3);
+    return {width:side,height:side,data};
+  };
+  for(const text of [address,'a'.repeat(106)])assert.equal(readQr(picture(text)),text);
+  const blank=picture(address);
+  blank.data.fill(255);
+  assert.throws(()=>readQr(blank));
 });

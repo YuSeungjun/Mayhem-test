@@ -136,9 +136,13 @@ body:has(.decide) #toast { position: fixed; inset: calc(56px + env(safe-area-ins
 .request { display: grid; grid-template-columns: 48px minmax(0,1fr) auto; align-items: center; gap: 6px 12px; padding-block: 10px; border-bottom: 1px solid var(--line) }
 .request p { grid-column: 1 / -1; color: var(--accent); font-size: 14px; font-weight: 700 }
 
-.alerts { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; margin-top: auto }
-form + .alerts { margin-top: 0 }
+/* One line at the bottom: what it is for on the left, its button on the right. */
+.row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; margin-top: auto }
 form { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: auto }
+.row + form, form + .row { margin-top: 0 }
+.scan .button { display: flex; align-items: center; gap: 8px }
+.scan svg { fill: none; stroke: currentColor; stroke-width: 2 }
+.scan .core { fill: currentColor; stroke: none }
 form div { display: flex; gap: 8px }
 form input { flex: 1; min-width: 0 }
 :is(form,dialog) input { min-height: 48px; padding: 8px 12px; border: 1px solid var(--control-edge); border-radius: 6px; background: var(--deep) }
@@ -150,6 +154,18 @@ dialog section + section { margin-top: 20px }
 .steps { display: grid; gap: 10px; margin: 14px 0 20px; padding-inline-start: 24px; color: var(--muted) }
 .steps b { color: var(--ink) }
 dialog > :is(.button,input) { width: 100% }
+/* The camera. White squares while looking, violet once the QR is read. */
+.finder { display: grid; width: min(100%,46dvh); aspect-ratio: 1; margin: 4px auto 0; clip-path: var(--cut); background: var(--night) }
+.finder > * { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 0 }
+.finder video { object-fit: cover }
+.marks { z-index: 1; fill: none; stroke: var(--ink); stroke-width: 1.4; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 3px #000c) }
+.marks .core { fill: var(--accent); stroke: none; opacity: 0 }
+[data-found] .marks { stroke: var(--accent) }
+[data-found] .core { opacity: 1 }
+.note { min-height: 48px; margin: 14px 0; text-align: center; text-wrap: balance; white-space: pre-line }
+.photo { position: relative; display: grid; place-items: center; min-height: 48px; cursor: pointer }
+.photo input { position: absolute; inset: 0; min-height: 0; padding: 0; opacity: 0; cursor: pointer }
+.photo:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px }
 .sheet-head { display: flex; align-items: center; justify-content: space-between }
 .sheet-head button { margin-inline-end: -8px; padding-inline: 8px; color: var(--muted) }
 .pair { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px 8px 8px; border: 2px solid var(--surface); border-radius: 6px; background: var(--surface); text-align: start }
@@ -171,11 +187,13 @@ dialog > :is(.button,input) { width: 100% }
   [data-ring=search] .ring svg { animation-duration: 6s }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .marks rect { transition: opacity .2s ease-out, stroke .2s ease-out }
   .time::before { transition: transform .25s linear }
   /* Three rings going out draw the eye to a found match, then stop. */
   [data-ring=found] .ring::after { animation: call 1.5s ease-out 3 }
 }
 @keyframes call { from { opacity: .8 } to { opacity: 0; scale: 1.28 } }
+@media (max-height: 420px) { .finder { width: 36dvh } }
 @media (max-width: 340px) {
   .bench { grid-template-columns: repeat(3,minmax(0,1fr)) }
   .trades li { grid-template-columns: 48px minmax(0,1fr) }
@@ -190,7 +208,7 @@ dialog > :is(.button,input) { width: 100% }
   .mine-bar { flex-wrap: wrap }
   .mine-bar > div { flex-basis: calc(100% - 60px) }
   .request { grid-template-columns: 48px minmax(0,1fr) }
-  .request .answers, .alerts { flex-wrap: wrap }
+  .request .answers, .row { flex-wrap: wrap }
   .request .answers { grid-column: 1 / -1 }
 }
 @media (forced-colors: active) {
