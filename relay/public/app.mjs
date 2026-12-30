@@ -232,6 +232,8 @@ const safari = /Version\/\S+ (?:Mobile\/\S+ )?Safari\/\S+$/.test(navigator.userA
 let subscription = null, alertsBusy = false;
 
 if ('serviceWorker' in navigator) {
+  // An alert appears only once its pictures have loaded. The other one is already on this page, so both are kept on the phone.
+  new Image().src = '/badge-96.png';
   navigator.serviceWorker.register('/sw.js').then(async registration => {
     subscription = await registration.pushManager?.getSubscription() ?? null;
     resubscribe();
