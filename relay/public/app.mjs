@@ -99,12 +99,12 @@ async function receive(own, data) {
   state = message.state;
   alertKey = message.alertKey;
   if (greeted) {
-    // Sent on a line that has died. The answer to a match goes again, anything else is left to the player.
+    // Sent on a line that has died. The answer to a match and the alert setting go again, anything else is left to the player.
     for (const [key,entry] of [...pending]) {
       if (entry.own === own) continue;
       const answer = ['accept','decline'].includes(key);
-      if (answer && unanswered()) transmit(entry);
-      else { settle(entry.n,null); if (!answer && key !== 'alerts' && state.state === before) say('연결이 끊겨서 다시 연결했어요. 바뀌지 않았으면 다시 눌러 주세요.'); }
+      if (key === 'alerts' || answer && unanswered()) transmit(entry);
+      else { settle(entry.n,null); if (!answer && state.state === before) say('연결이 끊겨서 다시 연결했어요. 바뀌지 않았으면 다시 눌러 주세요.'); }
     }
     resubscribe();
   }
@@ -137,7 +137,6 @@ function settle(n, ok) {
 async function send(key, command) {
   if (pending.has(key)) return null;
   if (!ready()) { say('PC와 연결되면 다시 눌러 주세요.'); return null; }
-  say('');
   const entry = {command};
   const answer = new Promise(done => { entry.done = done; });
   entry.timer = setTimeout(() => { settle(entry.n,null); say('PC에서 응답이 없어요. 연결을 확인해 주세요.'); render(); },7000);
@@ -159,6 +158,7 @@ function transmit(entry) {
 }
 
 async function act(key, command) {
+  say('');
   if (await send(key,{session:state?.session,...command}) === false) say('롤 클라이언트가 바꾸지 못했어요. 잠시 뒤 다시 눌러 주세요.');
 }
 
@@ -225,6 +225,10 @@ document.addEventListener('pointerup',keepAwake);
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const alertsPossible = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+// iPhones allow alerts only in a page opened from its Home Screen icon. Elsewhere the button explains how to get there.
+const guided = apple && !installed;
+// Other iPhone browsers and in-app pages add their own name to this text. Only Safari ends like this.
+const safari = /Version\/\S+ (?:Mobile\/\S+ )?Safari\/\S+$/.test(navigator.userAgent);
 let subscription = null, alertsBusy = false;
 
 if ('serviceWorker' in navigator) {
@@ -240,16 +244,19 @@ const sameKey = existing => {
 };
 // The PC may have been offline when alerts were turned on, so a connected phone repeats its subscription.
 function resubscribe() {
-  if (subscription && ready() && sameKey(subscription) && Notification.permission === 'granted') void send('alerts',{type:'alerts',on:true,subscription:subscription.toJSON()});
+  if (subscription && !alertsBusy && ready() && sameKey(subscription) && Notification.permission === 'granted') void send('alerts',{type:'alerts',on:true,subscription:subscription.toJSON()});
 }
 // The notification stays on the lock screen until someone removes it.
 async function clearAlert() {
   try { for (const shown of await (await navigator.serviceWorker.getRegistration()).getNotifications({tag:'ready'})) shown.close(); } catch { /* There is none to remove. */ }
 }
+// A reconnected phone may still be repeating its subscription, and a second request under the same name would be dropped.
+const alertsWait = () => alertsBusy || pending.has('alerts');
 async function setAlerts(on) {
-  if (alertsBusy) return;
+  if (alertsWait()) return;
   if (!ready()) return say('PC와 연결되면 다시 눌러 주세요.');
   alertsBusy = true;
+  say('');
   render();
   try {
     if (on) {
@@ -271,16 +278,26 @@ async function setAlerts(on) {
   finally { alertsBusy = false; render(); }
 }
 function alertsPanel() {
-  const panel = (title,detail,rest = '') => '<section class="alerts"><div><h2>' + title + '</h2>' + (detail && '<p class="hint">' + detail + '</p>') + '</div>' + rest + '</section>';
-  if (apple && !installed) {
-    return '<section class="alerts steps"><h2>잠금화면 알림 받기</h2><ol><li>Safari에서 공유 버튼을 누르고 <b>홈 화면에 추가</b>를 고르세요.</li><li>홈 화면에 생긴 아이콘으로 다시 여세요.</li><li>연결 코드를 물으면 아래에서 복사한 코드를 붙여넣으세요.</li></ol>' +
-      '<button type="button" class="button" data-do="copy">연결 코드 복사</button></section>';
-  }
-  if (!alertsPossible) return panel('잠금화면 알림','이 브라우저에서는 받을 수 없어요. 이 화면을 켜 두세요.');
+  const panel = (title,detail,button = '') => '<section class="alerts"><div><h2>' + title + '</h2>' + (detail && '<p class="hint">' + detail + '</p>') + '</div>' + button + '</section>';
+  const button = (action,label,off = false) => '<button type="button" class="button' + (action === 'alerts-off' ? '' : ' main') + '" data-key="alerts" data-do="' + action + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+  if (guided) return panel('잠금화면 알림','화면을 꺼 두어도 알려 줘요.',button('alerts-guide','알림 켜기'));
+  if (!alertsPossible) return panel('잠금화면 알림',apple ? 'iOS 16.4 이상에서 받을 수 있어요. 아이폰을 업데이트해 주세요.' : '이 브라우저에서는 받을 수 없어요. 이 화면을 켜 두세요.');
   if (Notification.permission === 'denied') return panel('알림이 막혀 있어요',installed ? '핸드폰 설정의 알림에서 이 앱을 허용하고 다시 여세요.' : '브라우저의 사이트 설정에서 알림을 허용하고 다시 여세요.');
-  const on = Boolean(subscription) && sameKey(subscription);
-  return panel(on ? '매칭 알림 켜짐' : '잠금화면 알림',on ? '' : '화면을 꺼 두어도 알려 줘요.',
-    '<button type="button" class="button' + (on ? '' : ' main') + '" data-key="alerts" data-do="' + (on ? 'alerts-off' : 'alerts-on') + '"' + (alertsBusy ? ' disabled' : '') + '>' + (on ? '알림 끄기' : '알림 켜기') + '</button>');
+  // Turning alerts on or off needs the PC, which holds the key and the list of phones.
+  if (subscription && sameKey(subscription)) return panel('매칭 알림 켜짐','',ready() ? button('alerts-off','알림 끄기',alertsWait()) : '');
+  return panel('잠금화면 알림',ready() ? '화면을 꺼 두어도 알려 줘요.' : state?.state === 'playing' ? '게임이 끝나면 켤 수 있어요.' : 'PC와 연결되면 켤 수 있어요.',button('alerts-on','알림 켜기',alertsWait() || !ready()));
+}
+// copied: null before the button is pressed, false when the browser refused. Then the address is shown to copy by hand.
+let guiding = false, copied = null;
+const pageAddress = () => location.origin + '/#' + secret;
+function guideView() {
+  const steps = safari ? ['아래에서 연결 주소를 복사하세요.','공유 버튼을 누르고 <b>홈 화면에 추가</b>를 고르세요. 공유 버튼이 안 보이면 오른쪽 아래 점 세 개(⋯) 안에 있어요.',
+    '홈 화면에 생긴 <b>짭줴줴야</b> 아이콘으로 열고 <b>알림 켜기</b>를 누르세요. 연결 주소를 물으면 붙여넣으세요.'] :
+    ['아래에서 연결 주소를 복사하세요.','<b>Safari</b>를 열고 주소창에 붙여넣으세요.','Safari 화면에서 <b>알림 켜기</b>를 누르고 이어서 따라 하세요.'];
+  return '<div class="sheet-head"><h2 id="sheet-title">아이폰에서 알림 켜기</h2><button type="button" data-do="close">닫기</button></div>' +
+    '<p class="hint">아이폰은 홈 화면에 추가한 아이콘에서만 알림을 켤 수 있어요.</p><ol class="steps">' + steps.map(step => '<li>' + step + '</li>').join('') + '</ol>' +
+    (copied === false ? '<label for="address">복사하지 못했어요. 아래 주소를 길게 눌러 복사하세요.</label><input id="address" readonly value="' + escape(pageAddress()) + '">' :
+      '<button type="button" class="button main" data-key="copy" data-do="copy">' + (copied ? '복사했어요' : '연결 주소 복사') + '</button>');
 }
 
 // ---- Screens ----------------------------------------------------------------------------------------------------
@@ -329,19 +346,19 @@ const codeForm = label => '<form id="pair"><label for="code">' + label + '</labe
 function screen() {
   if (!secret) {
     return message('PC와 연결하세요','<ol><li>PC에서 짭줴줴야를 열고 <b>핸드폰 연결</b>을 켜세요.</li><li>화면에 나온 QR을 핸드폰 카메라로 찍으세요.</li></ol>') +
-      codeForm('연결 코드가 있다면');
+      codeForm('연결 주소가 있다면');
   }
   if (replaced) {
     return message('다른 화면에서 쓰고 있어요','<p>핸드폰 화면은 한 번에 3개까지 연결돼요. 나중에 연 화면이 먼저예요.</p>',
       '<button type="button" class="button main" data-do="reconnect">여기서 다시 연결</button>');
   }
   const phase = state?.state;
-  if (phase === 'playing') return status('rest','게임 중이에요','게임이 끝나면 PC와 다시 연결돼요.');
+  if (phase === 'playing') return status('rest','게임 중이에요','게임이 끝나면 PC와 다시 연결돼요.') + alertsPanel();
   if (!line || line.pc === null) return status('search','연결하는 중…');
   if (!line.pc) {
     return message('PC를 기다리고 있어요','<p>아래를 확인해 주세요. 준비되면 자동으로 연결돼요.</p>',
       '<ul><li>PC가 켜져 있고 절전 상태가 아닌지</li><li>롤과 짭줴줴야가 실행 중인지</li><li>PC에서 핸드폰 연결이 켜져 있는지</li></ul>',
-      '<p>게임 중에는 연결을 쉬어요. PC에서 새 QR을 만들었다면 다시 찍어 주세요.</p>') + codeForm('새 연결 코드가 있다면');
+      '<p>게임 중에는 연결을 쉬어요. PC에서 새 QR을 만들었다면 다시 찍어 주세요.</p>') + codeForm('새 연결 주소가 있다면') + alertsPanel();
   }
   if (!line.epoch || !state) return status('search','연결하는 중…');
   if (phase === 'ready') {
@@ -398,7 +415,8 @@ function render() {
   const selecting = connected && state?.state === 'select', equipped = selecting && state.champion;
   loadout.hidden = !selecting;
   if (selecting) draw(loadout,loadoutBar());
-  if (sheet.open) { if (equipped) draw(sheet,sheetView()); else sheet.close(); }
+  // The alert guide steps aside for a found match.
+  if (sheet.open) { if (guiding ? !['ready','loading','select'].includes(state?.state) : equipped) draw(sheet,guiding ? guideView() : sheetView()); else sheet.close(); }
   document.title = state?.state === 'ready' && state.response === 'None' ? '매칭이 잡혔어요' : '짭줴줴야 리모컨';
   tickClock();
   keepAwake();
@@ -434,14 +452,15 @@ document.addEventListener('click',async event => {
   if (action === 'accept' || action === 'decline') return act(action,{type:action});
   if (action === 'close') return sheet.close();
   if (action === 'alerts-on' || action === 'alerts-off') return setAlerts(action === 'alerts-on');
+  if (action === 'alerts-guide') { guiding = true; copied = null; draw(sheet,guideView()); sheet.showModal(); return; }
   if (action === 'reconnect') return connect();
   if (action === 'copy') {
-    try { await navigator.clipboard.writeText(secret); say('연결 코드를 복사했어요.'); } catch { say('복사하지 못했어요. 주소 끝의 # 뒤 글자를 복사해 주세요.'); }
-    return;
+    try { await navigator.clipboard.writeText(pageAddress()); copied = true; } catch { copied = false; }
+    return render();
   }
   if (champion) return Number(champion) === state.champion?.id && !state.open ? undefined : act(button.dataset.key,{type:'champion',id:Number(champion)});
   if (swap) return act(button.dataset.key,{type:'swap',id:Number(swap),champion:state.swaps.find(other => other.id === Number(swap))?.champion.id,answer});
-  if (chosen) { slot = Number(chosen); draw(sheet,sheetView()); sheet.showModal(); return; }
+  if (chosen) { guiding = false; slot = Number(chosen); draw(sheet,sheetView()); sheet.showModal(); return; }
   if (tab) { slot = Number(tab); return draw(sheet,sheetView()); }
   if (pair) return setSpells(pair.split(',').map(Number));
   if (spell) {
@@ -455,7 +474,7 @@ document.addEventListener('click',async event => {
 document.addEventListener('submit',event => {
   event.preventDefault();
   const next = secretFrom(new FormData(event.target).get('code'));
-  if (next) pairWith(next); else say('연결 코드가 맞지 않아요. 전체를 복사했는지 확인해 주세요.');
+  if (next) pairWith(next); else say('연결 주소가 맞지 않아요. 전체를 복사했는지 확인해 주세요.');
 });
 document.addEventListener('error',event => { if (event.target instanceof HTMLImageElement) event.target.hidden = true; },true);
 

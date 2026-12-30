@@ -140,7 +140,9 @@ test('one unanswered read keeps the ready check on the phone and alerts only onc
   const f=await fixture(t);
   await f.remote.configure(true);
   const {send,read,socket}=await f.pair();
-  await send({type:'alerts',on:true,subscription:subscription(1)});
+  // The reply comes once the phone is saved, which the next copy reads from disk.
+  let reply=await send({type:'alerts',on:true,subscription:subscription(1)});
+  while(!reply.length)reply=await read();
   const answer=f.options.readDraft;
   let failing=false;
   const remote=await createRemote({...f.options,readDraft:async()=>{if(failing)throw Error('timeout');return answer();}});
