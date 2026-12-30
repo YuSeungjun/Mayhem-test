@@ -248,7 +248,7 @@ function resubscribe() {
 }
 // The notification stays on the lock screen until someone removes it.
 async function clearAlert() {
-  try { for (const shown of await (await navigator.serviceWorker.getRegistration()).getNotifications({tag:'ready'})) shown.close(); } catch { /* There is none to remove. */ }
+  try { for (const shown of await (await navigator.serviceWorker.getRegistration()).getNotifications()) shown.close(); } catch { /* There is none to remove. */ }
 }
 // A reconnected phone may still be repeating its subscription, and a second request under the same name would be dropped.
 const alertsWait = () => alertsBusy || pending.has('alerts');

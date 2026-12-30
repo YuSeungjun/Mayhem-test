@@ -39,10 +39,12 @@ async function fixture(t){
     let n=0, epoch;
     const read=async()=>{await delay(15);return Promise.all(socket.sent.splice(0).filter(d=>typeof d!=='string').map(d=>channel.open(d)));};
     socket.receive('{"phones":1}');
-    const first=await read();
+    // Whatever should be answered is waited for, however busy the computer is.
+    const answer=async()=>{let reply=[];for(let i=0;!reply.length && i<100;i++)reply=await read();return reply;};
+    const first=await answer();
     epoch=first.at(-1)?.epoch;
     return {socket,channel,phone,first,read,packet:(command,extra={})=>channel.seal({epoch,phone,n:++n,command,...extra}),
-      send:async(command,extra)=>{socket.receive(await channel.seal({epoch,phone,n:++n,command,...extra}));return read();}};
+      send:async(command,extra)=>{socket.receive(await channel.seal({epoch,phone,n:++n,command,...extra}));return extra?read():answer();}};
   };
   return f;
 }
@@ -139,10 +141,9 @@ test('alerts subscribed phones once per ready check and forgets withdrawn ones',
 test('one unanswered read keeps the ready check on the phone and alerts only once',async t=>{
   const f=await fixture(t);
   await f.remote.configure(true);
-  const {send,read,socket}=await f.pair();
+  const {send,socket}=await f.pair();
   // The reply comes once the phone is saved, which the next copy reads from disk.
-  let reply=await send({type:'alerts',on:true,subscription:subscription(1)});
-  while(!reply.length)reply=await read();
+  await send({type:'alerts',on:true,subscription:subscription(1)});
   const answer=f.options.readDraft;
   let failing=false;
   const remote=await createRemote({...f.options,readDraft:async()=>{if(failing)throw Error('timeout');return answer();}});
